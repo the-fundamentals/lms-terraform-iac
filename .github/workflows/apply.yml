@@ -50,6 +50,7 @@ jobs:
         id: tf-plan
         env:
           TF_VAR_docker_postgresql_password: ${{ secrets.TF_VAR_DOCKER_POSTGRESQL_PASSWORD }}
+          TF_VAR_rds_password: ${{ secrets.TF_VAR_RDS_PASSWORD }}
         run: |
           set +e
           terraform plan -detailed-exitcode -input=false -lock-timeout=5m -out=tfplan -var-file=environments/dev.tfvars
