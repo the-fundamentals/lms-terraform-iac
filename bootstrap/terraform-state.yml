@@ -1,10 +1,37 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Creates an S3 bucket for Terraform state management
+Description: Bootstrap Terraform remote state (S3) plus GitHub Actions OIDC apply role
 
 Parameters:
   BucketName:
     Type: String
     Description: Name of the S3 bucket for Terraform state
+
+  TerraformApplyRoleName:
+    Type: String
+    Default: terraform-apply-dev
+    Description: IAM role name assumed by GitHub Actions for Terraform plan/apply
+
+  # Org uses enhanced OIDC subjects: repo:OWNER@ORG_ID/REPO@REPO_ID:environment:ENV
+  GitHubOidcSubjectDev:
+    Type: String
+    Default: "repo:the-fundamentals@304539347/lms-terraform-iac@1301884560:environment:dev"
+    Description: OIDC sub claim allowed for the GitHub Environment "dev"
+
+  GitHubOidcSubjectDevApply:
+    Type: String
+    Default: "repo:the-fundamentals@304539347/lms-terraform-iac@1301884560:environment:dev-apply"
+    Description: OIDC sub claim allowed for the GitHub Environment "dev-apply"
+
+  # Account already has this provider from an earlier manual/Terraform create.
+  # Set true only on a greenfield account with no GitHub OIDC provider.
+  ManageGitHubOidcProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Create the GitHub OIDC provider in this stack (false = reuse account provider)
+
+Conditions:
+  CreateGitHubOidcProvider: !Equals [!Ref ManageGitHubOidcProvider, "true"]
 
 Resources:
   S3Bucket:
@@ -42,8 +69,59 @@ Resources:
               Bool:
                 "aws:SecureTransport": false
 
+  # Same shape as aws_iam_openid_connect_provider.github in main.tf.
+  # Only one provider URL per account — leave ManageGitHubOidcProvider=false if it already exists.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateGitHubOidcProvider
+    DeletionPolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+
+  TerraformApplyRole:
+    Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    Properties:
+      RoleName: !Ref TerraformApplyRoleName
+      Description: GitHub Actions OIDC role for LMS Terraform plan/apply (bootstrap + app stack)
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateGitHubOidcProvider
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  - !Ref GitHubOidcSubjectDev
+                  - !Ref GitHubOidcSubjectDevApply
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+      Tags:
+        - Key: project
+          Value: lms
+        - Key: managed-by
+          Value: bootstrap-cloudformation
+
 Outputs:
   BucketName:
     Value: !Ref S3Bucket
   BucketArn:
     Value: !GetAtt S3Bucket.Arn
+  TerraformApplyRoleArn:
+    Description: Set GitHub variable ROLE_TO_ASSUME to this value
+    Value: !GetAtt TerraformApplyRole.Arn
+  GitHubOidcProviderArn:
+    Value: !If
+      - CreateGitHubOidcProvider
+      - !Ref GitHubOidcProvider
+      - !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
