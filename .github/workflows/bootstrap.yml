@@ -1,0 +1,330 @@
+name: Bootstrap State Backend
+
+run-name: Bootstrap CFN · ${{ github.actor }} · ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: bootstrap-cfn-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dev
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      TF_STATE_S3_BUCKET: ${{ vars.TF_STATE_S3_BUCKET }}
+    outputs:
+      stack: ${{ steps.changeset.outputs.stack }}
+      change_set: ${{ steps.changeset.outputs.change_set }}
+      change_set_type: ${{ steps.changeset.outputs.change_set_type }}
+      changeset_status: ${{ steps.changeset.outputs.changeset_status }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create change set
+        id: changeset
+        working-directory: ./bootstrap
+        run: |
+          set -euo pipefail
+          : "${TF_STATE_S3_BUCKET:?TF_STATE_S3_BUCKET must be set}"
+
+          STATE_S3_BUCKET="$TF_STATE_S3_BUCKET"
+          STACK_PREFIX="cf-stack-${STATE_S3_BUCKET}-"
+          CHANGE_SET_NAME="bootstrap-plan-${{ github.run_id }}"
+
+          # Reuse an existing bootstrap stack (prefix + random suffix); otherwise mint a new suffix.
+          EXISTING_STACK=$(
+            aws cloudformation list-stacks \
+              --stack-status-filter \
+                REVIEW_IN_PROGRESS \
+                CREATE_IN_PROGRESS CREATE_COMPLETE \
+                ROLLBACK_COMPLETE UPDATE_IN_PROGRESS UPDATE_COMPLETE \
+                UPDATE_COMPLETE_CLEANUP_IN_PROGRESS UPDATE_ROLLBACK_COMPLETE \
+                IMPORT_COMPLETE IMPORT_ROLLBACK_COMPLETE \
+              --query "StackSummaries[?starts_with(StackName, '${STACK_PREFIX}')].StackName | [0]" \
+              --output text
+          )
+
+          if [[ -n "$EXISTING_STACK" && "$EXISTING_STACK" != "None" ]]; then
+            STACK_NAME="$EXISTING_STACK"
+            CHANGE_SET_TYPE=UPDATE
+          else
+            STACK_NAME="${STACK_PREFIX}$(openssl rand -hex 4)"
+            CHANGE_SET_TYPE=CREATE
+          fi
+
+          echo "Using stack: $STACK_NAME ($CHANGE_SET_TYPE)"
+          echo "stack=$STACK_NAME" >> "$GITHUB_OUTPUT"
+          echo "change_set=$CHANGE_SET_NAME" >> "$GITHUB_OUTPUT"
+          echo "change_set_type=$CHANGE_SET_TYPE" >> "$GITHUB_OUTPUT"
+
+          aws cloudformation create-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME" \
+            --change-set-type "$CHANGE_SET_TYPE" \
+            --template-body file://terraform-state.yml \
+            --parameters "ParameterKey=BucketName,ParameterValue=${STATE_S3_BUCKET}" \
+            --capabilities CAPABILITY_NAMED_IAM
+
+          # Wait until the change set is ready (or empty / failed)
+          for i in $(seq 1 60); do
+            status=$(aws cloudformation describe-change-set \
+              --stack-name "$STACK_NAME" \
+              --change-set-name "$CHANGE_SET_NAME" \
+              --query 'Status' --output text)
+            reason=$(aws cloudformation describe-change-set \
+              --stack-name "$STACK_NAME" \
+              --change-set-name "$CHANGE_SET_NAME" \
+              --query 'StatusReason' --output text)
+            case "$status" in
+              CREATE_COMPLETE)
+                echo "changeset_status=$status" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              FAILED)
+                if [[ "$reason" == *"didn't contain changes"* ]] || [[ "$reason" == *"No updates are to be performed"* ]]; then
+                  echo "No changes in change set."
+                  echo "changeset_status=NO_CHANGES" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                echo "Change set failed: $reason" >&2
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "Timed out waiting for change set" >&2
+          exit 1
+
+      - name: Publish plan summary
+        if: steps.changeset.outputs.changeset_status == 'CREATE_COMPLETE'
+        working-directory: ./bootstrap
+        env:
+          STACK_NAME: ${{ steps.changeset.outputs.stack }}
+          CHANGE_SET_NAME: ${{ steps.changeset.outputs.change_set }}
+          CHANGE_SET_TYPE: ${{ steps.changeset.outputs.change_set_type }}
+        run: |
+          set -euo pipefail
+
+          aws cloudformation describe-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME" \
+            --query 'Changes' \
+            --output json | tee changeset.json
+
+          {
+            echo "## Bootstrap plan"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Stack | \`$STACK_NAME\` |"
+            echo "| Change set | \`$CHANGE_SET_NAME\` |"
+            echo "| Type | \`$CHANGE_SET_TYPE\` |"
+            echo "| Status | \`${{ steps.changeset.outputs.changeset_status }}\` |"
+            echo
+            echo "### Changes"
+            echo
+            echo '| Action | Logical ID | Type | Replacement |'
+            echo '| --- | --- | --- | --- |'
+            jq -r '
+              if length == 0 then
+                "| _(none)_ | | | |"
+              else
+                .[] |
+                .ResourceChange as $r |
+                "| `\($r.Action)` | `\($r.LogicalResourceId)` | `\($r.ResourceType)` | `\($r.Replacement // "N/A")` |"
+              end
+            ' changeset.json
+            echo
+            echo "<details><summary>Raw change set JSON</summary>"
+            echo
+            echo '```json'
+            jq '.' changeset.json
+            echo '```'
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish empty plan summary
+        if: steps.changeset.outputs.changeset_status == 'NO_CHANGES'
+        env:
+          STACK_NAME: ${{ steps.changeset.outputs.stack }}
+          CHANGE_SET_NAME: ${{ steps.changeset.outputs.change_set }}
+          CHANGE_SET_TYPE: ${{ steps.changeset.outputs.change_set_type }}
+        run: |
+          {
+            echo "## Bootstrap plan"
+            echo
+            echo "No changes for stack \`$STACK_NAME\` (change set \`$CHANGE_SET_NAME\`, type \`$CHANGE_SET_TYPE\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload change set artifact
+        if: steps.changeset.outputs.changeset_status == 'CREATE_COMPLETE'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cfn-changeset-${{ github.run_id }}
+          path: bootstrap/changeset.json
+          retention-days: 5
+
+      # CREATE change sets leave a REVIEW_IN_PROGRESS stack until execute; scrub on plan fail/cancel.
+      - name: Cleanup on plan failure or cancel
+        if: failure() || cancelled()
+        env:
+          STACK_NAME: ${{ steps.changeset.outputs.stack }}
+          CHANGE_SET_NAME: ${{ steps.changeset.outputs.change_set }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${STACK_NAME:-}" || -z "${CHANGE_SET_NAME:-}" ]]; then
+            echo "No stack/change set outputs to clean up."
+            exit 0
+          fi
+
+          echo "Cleaning up change set $CHANGE_SET_NAME on $STACK_NAME"
+          aws cloudformation delete-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME" \
+            || true
+
+          STATUS=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].StackStatus' \
+            --output text 2>/dev/null || true)
+
+          if [[ "$STATUS" == "REVIEW_IN_PROGRESS" ]]; then
+            echo "Deleting unapplied stack $STACK_NAME ($STATUS)"
+            aws cloudformation delete-stack --stack-name "$STACK_NAME"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
+          else
+            echo "Leaving stack $STACK_NAME (status=${STATUS:-unknown})"
+          fi
+
+  apply:
+    name: Apply
+    needs: plan
+    if: needs.plan.outputs.changeset_status == 'CREATE_COMPLETE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev-apply
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      STACK_NAME: ${{ needs.plan.outputs.stack }}
+      CHANGE_SET_NAME: ${{ needs.plan.outputs.change_set }}
+      CHANGE_SET_TYPE: ${{ needs.plan.outputs.change_set_type }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Execute change set
+        run: |
+          set -euo pipefail
+
+          echo "Executing $CHANGE_SET_TYPE change set $CHANGE_SET_NAME on $STACK_NAME"
+          aws cloudformation execute-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME"
+
+          if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
+            aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME"
+          else
+            aws cloudformation wait stack-update-complete --stack-name "$STACK_NAME"
+          fi
+
+          echo "Stack $STACK_NAME apply finished."
+
+      - name: Publish apply summary
+        run: |
+          set -euo pipefail
+
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].Outputs' \
+            --output json | tee stack-outputs.json
+
+          {
+            echo "## Bootstrap apply"
+            echo
+            echo "Executed \`$CHANGE_SET_TYPE\` change set \`$CHANGE_SET_NAME\` on \`$STACK_NAME\`."
+            echo
+            echo "### Stack outputs"
+            echo
+            echo '| Output | Value |'
+            echo '| --- | --- |'
+            jq -r '
+              if . == null or length == 0 then
+                "| _(none)_ | |"
+              else
+                .[] | "| `\(.OutputKey)` | `\(.OutputValue)` |"
+              end
+            ' stack-outputs.json
+            echo
+            echo "Set GitHub variable \`ROLE_TO_ASSUME\` to \`TerraformApplyRoleArn\` if you still use the temporary role."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    name: Cleanup
+    needs: [plan, apply]
+    if: |
+      always() &&
+      needs.plan.outputs.changeset_status == 'CREATE_COMPLETE' &&
+      needs.apply.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dev
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      STACK_NAME: ${{ needs.plan.outputs.stack }}
+      CHANGE_SET_NAME: ${{ needs.plan.outputs.change_set }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Delete leftover change set / unapplied stack
+        run: |
+          set -euo pipefail
+
+          echo "Cleaning up change set $CHANGE_SET_NAME on $STACK_NAME"
+          aws cloudformation delete-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME" \
+            || true
+
+          STATUS=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].StackStatus' \
+            --output text 2>/dev/null || true)
+
+          if [[ "$STATUS" == "REVIEW_IN_PROGRESS" ]]; then
+            echo "Deleting unapplied stack $STACK_NAME ($STATUS)"
+            aws cloudformation delete-stack --stack-name "$STACK_NAME"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
+          else
+            echo "Leaving stack $STACK_NAME (status=${STATUS:-unknown})"
+          fi

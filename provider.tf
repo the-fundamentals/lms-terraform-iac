@@ -1,8 +1,15 @@
 terraform {
+  backend "s3" {
+    bucket = "bootstrap-lms-terraform-state"
+    key = "terraform.tfstate"
+    region = "us-east-1"
+    encrypt = true
+  }
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.54.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -11,6 +18,10 @@ terraform {
     local = {
       source  = "hashicorp/local"
       version = "2.5.3"
+    }
+    http = {
+      source  = "hashicorp/http"
+      version = "3.6.2"
     }
   }
 }
