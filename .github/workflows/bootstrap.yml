@@ -3,9 +3,6 @@ name: Bootstrap State Backend
 run-name: Bootstrap CFN · ${{ github.actor }} · ${{ github.ref_name }}
 
 on:
-  push:
-    branches:
-      - random/hotfix
   workflow_dispatch:
 
 concurrency:
