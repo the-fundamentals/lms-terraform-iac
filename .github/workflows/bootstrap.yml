@@ -32,16 +32,33 @@ jobs:
         working-directory: ./bootstrap
         run: |
           set -euo pipefail
+          : "${TF_STATE_S3_BUCKET:?TF_STATE_S3_BUCKET must be set}"
+
           STATE_S3_BUCKET="$TF_STATE_S3_BUCKET"
-          STACK_NAME="cf-stack-${STATE_S3_BUCKET}"
+          STACK_PREFIX="cf-stack-${STATE_S3_BUCKET}-"
           CHANGE_SET_NAME="bootstrap-plan-${{ github.run_id }}"
-          
-          if aws cloudformation describe-stacks --stack-name "$STACK_NAME" >/dev/null 2>&1; then
+
+          # Reuse an existing bootstrap stack (prefix + random suffix); otherwise mint a new suffix.
+          EXISTING_STACK=$(
+            aws cloudformation list-stacks \
+              --stack-status-filter \
+                CREATE_IN_PROGRESS CREATE_COMPLETE \
+                ROLLBACK_COMPLETE UPDATE_IN_PROGRESS UPDATE_COMPLETE \
+                UPDATE_COMPLETE_CLEANUP_IN_PROGRESS UPDATE_ROLLBACK_COMPLETE \
+                IMPORT_COMPLETE IMPORT_ROLLBACK_COMPLETE \
+              --query "StackSummaries[?starts_with(StackName, '${STACK_PREFIX}')].StackName | [0]" \
+              --output text
+          )
+
+          if [[ -n "$EXISTING_STACK" && "$EXISTING_STACK" != "None" ]]; then
+            STACK_NAME="$EXISTING_STACK"
             CHANGE_SET_TYPE=UPDATE
           else
+            STACK_NAME="${STACK_PREFIX}$(openssl rand -hex 4)"
             CHANGE_SET_TYPE=CREATE
           fi
-          
+
+          echo "Using stack: $STACK_NAME ($CHANGE_SET_TYPE)"
           echo "stack=$STACK_NAME" >> "$GITHUB_OUTPUT"
           echo "change_set=$CHANGE_SET_NAME" >> "$GITHUB_OUTPUT"
           echo "change_set_type=$CHANGE_SET_TYPE" >> "$GITHUB_OUTPUT"
@@ -90,16 +107,61 @@ jobs:
         env:
           STACK_NAME: ${{ steps.changeset.outputs.stack }}
           CHANGE_SET_NAME: ${{ steps.changeset.outputs.change_set }}
+          CHANGE_SET_TYPE: ${{ steps.changeset.outputs.change_set_type }}
         run: |
-          aws cloudformation describe-change-set \
-            --stack-name "$STACK_NAME" \
-            --change-set-name "$CHANGE_SET_NAME" \
-            --output table
+          set -euo pipefail
+
           aws cloudformation describe-change-set \
             --stack-name "$STACK_NAME" \
             --change-set-name "$CHANGE_SET_NAME" \
             --query 'Changes' \
             --output json | tee changeset.json
+
+          {
+            echo "## Bootstrap CloudFormation plan"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Stack | \`$STACK_NAME\` |"
+            echo "| Change set | \`$CHANGE_SET_NAME\` |"
+            echo "| Type | \`$CHANGE_SET_TYPE\` |"
+            echo "| Status | \`${{ steps.changeset.outputs.changeset_status }}\` |"
+            echo
+            echo "### Changes"
+            echo
+            echo '| Action | Logical ID | Type | Replacement |'
+            echo '| --- | --- | --- | --- |'
+            jq -r '
+              if length == 0 then
+                "| _(none)_ | | | |"
+              else
+                .[] |
+                .ResourceChange as $r |
+                "| `\($r.Action)` | `\($r.LogicalResourceId)` | `\($r.ResourceType)` | `\($r.Replacement // "N/A")` |"
+              end
+            ' changeset.json
+            echo
+            echo "<details><summary>Raw change set JSON</summary>"
+            echo
+            echo '```json'
+            jq '.' changeset.json
+            echo '```'
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary (no changes)
+        if: steps.changeset.outputs.changeset_status == 'NO_CHANGES'
+        env:
+          STACK_NAME: ${{ steps.changeset.outputs.stack }}
+          CHANGE_SET_NAME: ${{ steps.changeset.outputs.change_set }}
+          CHANGE_SET_TYPE: ${{ steps.changeset.outputs.change_set_type }}
+        run: |
+          {
+            echo "## Bootstrap CloudFormation plan"
+            echo
+            echo "No changes for stack \`$STACK_NAME\` (change set \`$CHANGE_SET_NAME\`, type \`$CHANGE_SET_TYPE\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish change set artifact
         if: steps.changeset.outputs.changeset_status == 'CREATE_COMPLETE'
