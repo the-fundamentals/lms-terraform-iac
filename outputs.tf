@@ -18,19 +18,63 @@ output "public_s3_bucket" {
   description = "Name of the Public S3 Bucket"
 }
 
-resource "local_file" "env_local" {
-  count    = var.environment == "local" ? 1 : 0
-  filename = "${path.module}/.env.local"
-  content  = <<-EOT
-VITE_COGNITO_REGION=${var.aws_region}
-VITE_COGNITO_USER_POOL_ID=${module.cognito.user_pool_id}
-VITE_COGNITO_CLIENT_ID=${module.cognito.app_client_id}
-VITE_COGNITO_DOMAIN=http://localhost.localstack.cloud:4566/_aws/cognito-idp
-VITE_PUBLIC_STORAGE_BASE_URL=http://localhost.localstack.cloud:4566/${module.s3_public.s3_bucket_id}
+locals {
+  cognito_pool_id       = module.cognito.user_pool_id
+  cognito_client_id     = module.cognito.app_client_id
+  cognito_hosted_ui_url = "https://${module.cognito.hosted_ui_domain}"
+  cognito_jwt_domain    = "https://cognito-idp.${var.aws_region}.amazonaws.com"
+  cognito_authority     = "${local.cognito_jwt_domain}/${local.cognito_pool_id}"
 
-COGNITO_USER_POOL_ID=${module.cognito.user_pool_id}
-COGNITO_APP_CLIENT_ID=${module.cognito.app_client_id}
-COGNITO_BASE_DOMAIN=http://localhost.localstack.cloud:4566
+  public_asset_base_url = "https://${module.s3_public.s3_bucket_bucket_regional_domain_name}"
+
+  # Web .env uses the bare public IP. The instance SG allows 80/443, not 8080.
+  api_public_ip = module.ec2_instance.public_ip
+  api_base_url  = local.api_public_ip == null || local.api_public_ip == "" ? "" : "http://${local.api_public_ip}"
+
+  db_name     = "${var.project_name}_${var.environment}_db"
+  rds_address = one(module.db[*].db_instance_address)
+  rds_port    = one(module.db[*].db_instance_port)
+
+  # RDS: IAM user + AWS JDBC wrapper (application-dev.yml). Docker: password auth on lms-net.
+  db_url = var.enable_rds ? "jdbc:aws-wrapper:postgresql://${local.rds_address}:${local.rds_port}/${local.db_name}" : (
+    var.use_docker_postgresql ? "jdbc:postgresql://lms-postgres:5432/${local.db_name}" : ""
+  )
+  db_username = var.enable_rds ? var.rds_iam_username : (
+    var.use_docker_postgresql ? "lms_app" : ""
+  )
+  # RDS auth is an IAM token, so there is no static password. Docker uses the real one.
+  db_password = var.enable_rds ? "" : (
+    var.use_docker_postgresql ? coalesce(var.docker_postgresql_password, "") : ""
+  )
+}
+
+output "web_management_env" {
+  description = "lms-web-management/.env — same keys as .env.example"
+  value       = <<-EOT
+VITE_COGNITO_AUTHORITY=${local.cognito_authority}
+VITE_COGNITO_CLIENT_ID=${local.cognito_client_id}
+VITE_API_BASE_URL=${local.api_base_url}
+# Public CDN/S3 origin for object keys (e.g. avatarKey / bannerKey like public/{uuid}). No trailing slash.
+VITE_PUBLIC_ASSET_BASE_URL=${local.public_asset_base_url}
+EOT
+}
+
+output "core_api_env" {
+  description = "lms-core-api/src/main/resources/.env — same keys as .env.example. Sensitive: may contain the Docker Postgres password."
+  sensitive   = true
+  value       = <<-EOT
+COGNITO_USER_POOL_ID=${local.cognito_pool_id}
+COGNITO_APP_CLIENT_ID=${local.cognito_client_id}
+COGNITO_BASE_DOMAIN=${local.cognito_hosted_ui_url}
+COGNITO_CLIENT_FULL_DOMAIN=${local.cognito_hosted_ui_url}
+COGNITO_JWT_DOMAIN=${local.cognito_jwt_domain}
+
+DB_URL=${local.db_url}
+DB_USERNAME=${local.db_username}
+DB_PASSWORD=${local.db_password}
+
+AWS_REGION=${var.aws_region}
+SERVER_PORT=8080
 EOT
 }
 
