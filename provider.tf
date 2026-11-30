@@ -1,10 +1,10 @@
 terraform {
-  # backend "s3" {
-  #   bucket = ""
-  #   key = ""
-  #   region = ""
-  #   encrypt = true
-  # }
+  backend "s3" {
+    bucket = "bootstrap-lms-terraform-state"
+    key = "terraform.tfstate"
+    region = "us-east-1"
+    encrypt = true
+  }
 
   required_providers {
     aws = {
