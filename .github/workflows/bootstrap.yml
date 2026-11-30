@@ -16,6 +16,11 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
       TF_STATE_S3_BUCKET: ${{ vars.TF_STATE_S3_BUCKET }}
+    outputs:
+      stack: ${{ steps.changeset.outputs.stack }}
+      change_set: ${{ steps.changeset.outputs.change_set }}
+      change_set_type: ${{ steps.changeset.outputs.change_set_type }}
+      changeset_status: ${{ steps.changeset.outputs.changeset_status }}
 
     steps:
       - name: Checkout
@@ -170,3 +175,72 @@ jobs:
           name: cfn-changeset-${{ github.run_id }}
           path: bootstrap/changeset.json
           retention-days: 5
+
+  apply-changeset:
+    name: Apply CloudFormation Changeset
+    needs: create-changeset
+    if: needs.create-changeset.outputs.changeset_status == 'CREATE_COMPLETE'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: dev-apply
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      STACK_NAME: ${{ needs.create-changeset.outputs.stack }}
+      CHANGE_SET_NAME: ${{ needs.create-changeset.outputs.change_set }}
+      CHANGE_SET_TYPE: ${{ needs.create-changeset.outputs.change_set_type }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Execute change set
+        run: |
+          set -euo pipefail
+
+          echo "Executing $CHANGE_SET_TYPE change set $CHANGE_SET_NAME on $STACK_NAME"
+          aws cloudformation execute-change-set \
+            --stack-name "$STACK_NAME" \
+            --change-set-name "$CHANGE_SET_NAME"
+
+          if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
+            aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME"
+          else
+            aws cloudformation wait stack-update-complete --stack-name "$STACK_NAME"
+          fi
+
+          echo "Stack $STACK_NAME apply finished."
+
+      - name: Report stack outputs
+        run: |
+          set -euo pipefail
+
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].Outputs' \
+            --output json | tee stack-outputs.json
+
+          {
+            echo "## Bootstrap CloudFormation apply"
+            echo
+            echo "Executed \`$CHANGE_SET_TYPE\` change set \`$CHANGE_SET_NAME\` on \`$STACK_NAME\`."
+            echo
+            echo "### Stack outputs"
+            echo
+            echo '| Output | Value |'
+            echo '| --- | --- |'
+            jq -r '
+              if . == null or length == 0 then
+                "| _(none)_ | |"
+              else
+                .[] | "| `\(.OutputKey)` | `\(.OutputValue)` |"
+              end
+            ' stack-outputs.json
+            echo
+            echo "Set GitHub variable \`ROLE_TO_ASSUME\` to \`TerraformApplyRoleArn\` if you still use the temporary role."
+          } >> "$GITHUB_STEP_SUMMARY"
