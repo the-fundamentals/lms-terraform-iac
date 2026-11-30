@@ -1,8 +1,8 @@
 name: bootstrap.yml
 on:
-  workflow_dispatch:
-  on:
-    push: ["*"]
+  push:
+    branches:
+      - "*"
 
 jobs:
   create-changeset:
