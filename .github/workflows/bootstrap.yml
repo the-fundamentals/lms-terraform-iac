@@ -2,7 +2,7 @@ name: bootstrap.yml
 on:
   push:
     branches:
-      - "*"
+      - "random/hotfix"
 
 jobs:
   create-changeset:
