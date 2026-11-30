@@ -1,38 +1,43 @@
 #!/bin/bash
 set -euxo pipefail
 
-dnf install -y temurin-25-jre-headless nginx postgresql17
+dnf update -y
+# docker: run app containers (+ optional local Postgres when RDS is off)
+# postgresql15: psql client for admin (server stays on RDS or in Docker below)
+dnf install -y docker postgresql15
 
-# Create a new `lms` user and assign its home to `/opt/lms`
-useradd --system --home /opt/lms --shell /sbin/nologin lms
-mkdir -p /opt/lms
-chown lms:lms /opt/lms
+# Cap container logs to max 10 megabytes and 3 files
+# Docs: https://docs.docker.com/engine/logging/drivers/json-file/
+cat >/etc/docker/daemon.json <<'EOF'
+{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }
+EOF
 
-# Non-secret environment variables
-cat >/etc/lms.env <<'ENV'
-SPRING_PROFILES_ACTIVE=dev
-SERVER_PORT=8080
-AWS_REGION=us-east-1
-ENV
-chmod 600 /etc/lms.env
+systemctl enable --now docker # enable = start on boot, --now = start immediately
+usermod -aG docker ec2-user # add ec2-user to docker group -> run docker without sudo
 
-# systemd unit
+# Shared bridge for api + optional local Postgres (dns name: lms-postgres).
+docker network create lms-net 2>/dev/null || true
 
-cat >/etc/systemd/system/lms.service <<'UNIT'
-[Unit]
-Description=LMS
-After=network-online.target
-Wants=network-online.target
+%{ if use_docker_postgresql ~}
+# Local Postgres for envs without RDS. API reaches it as lms-postgres:5432 on lms-net.
+# Env file avoids shell-metachar issues in the password; mode 600 limits host reads.
+install -d -m 700 /etc/lms
+install -d -m 755 /var/lib/lms-postgres
+cat >/etc/lms/postgres.env <<'LMS_POSTGRES_ENV_EOF'
+POSTGRES_USER=lms_app
+POSTGRES_PASSWORD=${docker_postgresql_password}
+POSTGRES_DB=${docker_postgresql_db}
+LMS_POSTGRES_ENV_EOF
+chmod 600 /etc/lms/postgres.env
 
-[Service]
-User=lms
-EnvironmentFile=/etc/lms.env
-ExecStart=/usr/bin/java -Xmx768m -jar /opt/lms/app.jar
-Restart=always
-RestartSec=5
-NoNewPrivileges=true
-ProtectSystem=full
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+docker pull postgres:16.6
+docker rm -f lms-postgres 2>/dev/null || true
+docker run -d \
+  --name lms-postgres \
+  --network lms-net \
+  --restart unless-stopped \
+  -p 127.0.0.1:5432:5432 \
+  --env-file /etc/lms/postgres.env \
+  -v /var/lib/lms-postgres:/var/lib/postgresql/data \
+  postgres:16.6
+%{ endif ~}

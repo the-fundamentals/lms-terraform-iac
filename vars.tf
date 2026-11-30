@@ -75,3 +75,29 @@ variable "rds_password" {
   sensitive   = true
   nullable    = false
 }
+
+variable "rds_iam_username" {
+  type        = string
+  description = "Postgres role used for IAM DB auth (must have rds_iam; matches spring.datasource.username)"
+  default     = "lms_app"
+}
+
+variable "enable_rds" {
+  type        = bool
+  description = "Enable RDS"
+  default     = false
+}
+
+variable "use_docker_postgresql" {
+  type        = bool
+  description = "Run PostgreSQL in Docker on the EC2 host (for envs without RDS)"
+  default     = false
+}
+
+variable "docker_postgresql_password" {
+  type        = string
+  description = "Password for the lms_app Docker Postgres user. Required when use_docker_postgresql is true."
+  sensitive   = true
+  default     = null
+  nullable    = true
+}

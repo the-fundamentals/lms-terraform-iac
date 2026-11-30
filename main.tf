@@ -123,6 +123,8 @@ module "s3_public" {
 #region RDS -------------------------------------------------------------------------------------------
 
 resource "aws_security_group" "rds" {
+  count = var.enable_rds ? 1 : 0
+
   name        = "${var.project_name}-${var.environment}-rds"
   description = "Postgres access for LMS"
   vpc_id      = module.vpc.vpc_id
@@ -143,6 +145,8 @@ resource "aws_security_group" "rds" {
 }
 
 module "db" {
+  count = var.enable_rds ? 1 : 0
+
   source = "terraform-aws-modules/rds/aws"
 
   identifier = "${var.project_name}-${var.environment}-rds"
@@ -170,7 +174,7 @@ module "db" {
   backup_retention_period      = 1
 
   # VPC & Network
-  vpc_security_group_ids = [aws_security_group.rds.id]
+  vpc_security_group_ids = [aws_security_group.rds[0].id]
   subnet_ids             = module.vpc.private_subnets
   create_db_subnet_group = true
   publicly_accessible    = false
@@ -212,13 +216,92 @@ resource "aws_security_group" "ec2" {
   }
 }
 
+# Instance role: stable name (no prefix) so console/SSM docs stay predictable.
+# rds-db:connect is required for the AWS JDBC IAM plugin inside Docker on this host.
+resource "aws_iam_policy" "ec2_rds_connect" {
+  count = var.enable_rds ? 1 : 0
+
+  name        = "${var.project_name}-${var.environment}-ec2-rds-connect"
+  description = "Allow EC2 app to IAM-authenticate to RDS as ${var.rds_iam_username}"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "rds-db:connect"
+        Resource = "arn:aws:rds-db:${var.aws_region}:${data.aws_caller_identity.current.account_id}:dbuser:${module.db[0].db_instance_resource_id}/${var.rds_iam_username}"
+      }
+    ]
+  })
+}
+
+# Fail plan/apply early if Docker Postgres is enabled without a password.
+check "docker_postgresql_password_required" {
+  assert {
+    condition     = !var.use_docker_postgresql || (var.docker_postgresql_password != null && var.docker_postgresql_password != "")
+    error_message = "docker_postgresql_password is required when use_docker_postgresql is true."
+  }
+}
+
+locals {
+  landing_zone_bucket = module.s3_landing_zone.s3_bucket_id
+  public_store_bucket = module.s3_public.s3_bucket_id
+}
+
+# StorageServiceImpl: presign PUT/GET + HeadObject exists + copy landing→public + delete landing.
+# ListBucket required so HeadObject on a missing key returns 404 (not 403).
+# GetObject on public covers HeadObject for exists(); PutObject covers copy destination.
+resource "aws_iam_policy" "ec2_s3_storage" {
+  name        = "${var.project_name}-${var.environment}-ec2-s3-storage"
+  description = "Landing-zone + public-store access for the API on EC2"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ListPublicStore"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::${local.public_store_bucket}"
+      },
+      {
+        Sid      = "ListLandingZone"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::${local.landing_zone_bucket}"
+      },
+      {
+        Sid    = "LandingZoneObjects"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject",
+          "s3:DeleteObject"
+        ]
+        # public/* only for now (matches current console policy); private/* uploads need this widened
+        Resource = "arn:aws:s3:::${local.landing_zone_bucket}/public/*"
+      },
+      {
+        Sid    = "PublicStore"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = "arn:aws:s3:::${local.public_store_bucket}/*"
+      }
+    ]
+  })
+}
+
 module "ec2_instance" {
   source = "terraform-aws-modules/ec2-instance/aws"
 
   name = "${var.project_name}-${var.environment}-server"
 
-  instance_type        = "t4g.small"
-  ami_ssm_parameter    = data.aws_ssm_parameter.al2023_arm64.name
+  instance_type     = "t4g.medium"
+  ami_ssm_parameter = data.aws_ssm_parameter.al2023_arm64.name
   # create_spot_instance = true // Keep this enabled for dev, although traffic might be interrupted
 
   subnet_id              = module.vpc.public_subnets[0]
@@ -227,9 +310,31 @@ module "ec2_instance" {
   vpc_security_group_ids = [aws_security_group.ec2.id]
 
   create_iam_instance_profile = true
-  iam_role_policies = {
-    SSM = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  iam_role_name               = "${var.project_name}-${var.environment}-ec2"
+  iam_role_use_name_prefix    = false
+  iam_role_policies = merge(
+    {
+      SSM       = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      S3Storage = aws_iam_policy.ec2_s3_storage.arn
+    },
+    var.enable_rds ? { RDSConnect = aws_iam_policy.ec2_rds_connect[0].arn } : {}
+  )
+
+  # Hop limit 2: Docker bridge is an extra hop; IMDSv2 default of 1 blocks
+  # InstanceProfileCredentialsProvider inside containers.
+  metadata_options = {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
   }
+
+  # Initialization script
+  user_data = templatefile("${path.module}/scripts/ec2-init.sh.tftpl", {
+    use_docker_postgresql      = var.use_docker_postgresql
+    docker_postgresql_password = coalesce(var.docker_postgresql_password, "")
+    docker_postgresql_db       = "${var.project_name}_${var.environment}_db"
+  })
+  user_data_replace_on_change = true
 }
 
 #endregion
@@ -237,8 +342,8 @@ module "ec2_instance" {
 #region IAM Role
 
 resource "aws_iam_openid_connect_provider" "github" {
-  url = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
+  url             = "https://token.actions.githubusercontent.com"
+  client_id_list  = ["sts.amazonaws.com"]
   thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
 }
 
@@ -279,8 +384,8 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["ssm:SendCommand"]
+        Effect = "Allow"
+        Action = ["ssm:SendCommand"]
         Resource = [
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/${module.ec2_instance.id}",
           "arn:aws:ssm:${var.aws_region}::document/AWS-RunShellScript"

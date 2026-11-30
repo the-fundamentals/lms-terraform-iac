@@ -37,3 +37,8 @@ EOT
 output "github_deploy_role_arn" {
   value = aws_iam_role.github_deploy.arn
 }
+
+output "ec2_iam_role_name" {
+  description = "EC2 instance IAM role (SSM + rds-db:connect)"
+  value       = module.ec2_instance.iam_role_name
+}
