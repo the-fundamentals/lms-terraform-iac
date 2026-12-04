@@ -84,16 +84,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish Terraform Plan
+      # Binary tfplan embeds TF_VAR secrets — never upload-artifact (UI-downloadable).
+      # Cache is job-to-job only within this run; not published as an Actions artifact.
+      - name: Cache Terraform Plan
         if: steps.tf-change.outputs.terraform_changed == 'true'
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/cache/save@v6.1.0
         with:
-          name: tfplan-${{ github.run_id }}
           path: |
             tfplan
             tfplan.txt
-          retention-days: 5
-          if-no-files-found: error
+          key: tfplan-${{ github.run_id }}
 
   terraform-apply-dev:
     name: Apply (dev)
@@ -121,10 +121,14 @@ jobs:
           role-to-assume: ${{ env.ROLE_TO_ASSUME }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Download plan artifact
-        uses: actions/download-artifact@v8.0.2
+      - name: Restore Terraform Plan
+        uses: actions/cache/restore@v6.1.0
         with:
-          name: tfplan-${{ github.run_id }}
+          path: |
+            tfplan
+            tfplan.txt
+          key: tfplan-${{ github.run_id }}
+          fail-on-cache-miss: true
 
       - name: Terraform Init
         run: terraform init -input=false

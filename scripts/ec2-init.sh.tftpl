@@ -135,6 +135,10 @@ if [ -n "$${EBS_UUID}" ] && ! grep -q "UUID=$${EBS_UUID}" /etc/fstab; then
   echo "UUID=$${EBS_UUID} $${POSTGRES_DATA_DIR} ext4 defaults,nofail 0 2" >>/etc/fstab
 fi
 
+# PGDATA must be a subdirectory of the mount (ext4 has lost+found at the root).
+POSTGRES_PGDATA="$${POSTGRES_DATA_DIR}/pgdata"
+install -d -m 700 "$${POSTGRES_PGDATA}"
+
 # =============================================================================
 # Start local Postgres (Docker)
 # =============================================================================
@@ -146,7 +150,7 @@ docker run -d \
   --restart unless-stopped \
   -p 127.0.0.1:5432:5432 \
   --env-file /etc/lms/postgres.env \
-  -v "$${POSTGRES_DATA_DIR}:/var/lib/postgresql/data" \
+  -v "$${POSTGRES_PGDATA}:/var/lib/postgresql/data" \
   postgres:16.6
 %{ else ~}
 unset RESP NEXT_TOKEN SSM_PREFIX
