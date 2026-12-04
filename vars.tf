@@ -75,23 +75,22 @@ variable "rds_iam_username" {
   default     = "lms_app"
 }
 
-variable "enable_rds" {
-  type        = bool
-  description = "Enable RDS"
-  default     = false
-}
+variable "database_type" {
+  type        = string
+  description = "Database backend: \"rds\" (managed Postgres) or \"docker\" (Postgres on EC2)."
+  default     = "docker"
 
-variable "use_docker_postgresql" {
-  type        = bool
-  description = "Run PostgreSQL in Docker on the EC2 host (for envs without RDS)"
-  default     = false
+  validation {
+    condition     = contains(["rds", "docker"], var.database_type)
+    error_message = "database_type must be \"rds\" or \"docker\"."
+  }
 }
 
 # One secret for whichever backend is on. RDS uses it as master user lms_admin;
 # Docker Postgres uses it as role lms_app. Same string, different roles.
 variable "db_password" {
   type        = string
-  description = "Database password. RDS master (lms_admin) when enable_rds; Docker role lms_app when use_docker_postgresql."
+  description = "Database password. RDS master (lms_admin) when database_type is rds; Docker role lms_app when docker."
   sensitive   = true
   nullable    = false
 }

@@ -16,7 +16,5 @@ cognito_logout_urls = [
   "http://localhost:3000/",
 ]
 
-enable_rds = false
-
-# Docker Postgres on EC2 when RDS is off. Password via -var / TF_VAR_db_password.
-use_docker_postgresql = true
+# "rds" | "docker". Password → SSM via TF_VAR_db_password; EC2 pulls at boot when docker.
+database_type = "docker"

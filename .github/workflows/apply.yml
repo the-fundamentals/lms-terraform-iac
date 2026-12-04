@@ -49,17 +49,9 @@ jobs:
       - name: Terraform Plan
         id: tf-plan
         env:
-          # Beware of leaked secret. One password for RDS master or Docker Postgres.
-          # Falls back to the old secrets until TF_VAR_DB_PASSWORD is set.
           TF_VAR_db_password: ${{ secrets.TF_VAR_DB_PASSWORD }}
-          DB_PASSWORD_DOCKER: ${{ secrets.TF_VAR_DOCKER_POSTGRESQL_PASSWORD }}
-          DB_PASSWORD_RDS: ${{ secrets.TF_VAR_RDS_PASSWORD }}
         run: |
           set +e
-          if [ -z "${TF_VAR_db_password}" ]; then
-            # Dev runs Docker Postgres (RDS off), so the Docker secret wins if both old ones differ.
-            export TF_VAR_db_password="${DB_PASSWORD_DOCKER:-$DB_PASSWORD_RDS}"
-          fi
           terraform plan -detailed-exitcode -input=false -lock-timeout=5m -out=tfplan -var-file=environments/dev.tfvars
           code=$?
           echo "exitcode=$code" >> "$GITHUB_OUTPUT"
@@ -137,7 +129,6 @@ jobs:
       - name: Terraform Init
         run: terraform init -input=false
 
-      # TODO: Update this to add backend details dynamically from here
       - name: Apply Terraform
         run: terraform apply -input=false -lock-timeout=5m tfplan
 

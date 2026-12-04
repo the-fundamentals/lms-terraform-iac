@@ -36,15 +36,16 @@ locals {
   rds_port    = one(module.db[*].db_instance_port)
 
   # RDS: IAM user + AWS JDBC wrapper (application-dev.yml). Docker: password auth on lms-net.
-  db_url = var.enable_rds ? "jdbc:aws-wrapper:postgresql://${local.rds_address}:${local.rds_port}/${local.db_name}" : (
-    var.use_docker_postgresql ? "jdbc:postgresql://lms-postgres:5432/${local.db_name}" : ""
+  db_url = var.database_type == "rds" ? "jdbc:aws-wrapper:postgresql://${local.rds_address}:${local.rds_port}/${local.db_name}" : (
+    var.database_type == "docker" ? "jdbc:postgresql://lms-postgres:5432/${local.db_name}" : ""
   )
-  db_username = var.enable_rds ? var.rds_iam_username : (
-    var.use_docker_postgresql ? "lms_app" : ""
+  db_username = var.database_type == "rds" ? var.rds_iam_username : (
+    var.database_type == "docker" ? "lms_app" : ""
   )
-  # RDS auth is an IAM token, so the app gets no static password. Docker uses db_password.
-  db_password = var.enable_rds ? "" : (
-    var.use_docker_postgresql ? var.db_password : ""
+  # RDS: IAM token (empty). Docker on EC2: password is fetched from SSM at boot into
+  # /etc/lms/db.env — do not re-embed it here. Local .env copies can still use TF_VAR.
+  db_password = var.database_type == "rds" ? "" : (
+    var.database_type == "docker" ? var.db_password : ""
   )
 }
 
