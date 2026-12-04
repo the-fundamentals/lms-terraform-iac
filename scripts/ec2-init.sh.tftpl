@@ -25,7 +25,7 @@ install -d -m 700 /etc/lms
 install -d -m 755 /var/lib/lms-postgres
 cat >/etc/lms/postgres.env <<'LMS_POSTGRES_ENV_EOF'
 POSTGRES_USER=lms_app
-POSTGRES_PASSWORD=${docker_postgresql_password}
+POSTGRES_PASSWORD=${db_password}
 POSTGRES_DB=${docker_postgresql_db}
 LMS_POSTGRES_ENV_EOF
 chmod 600 /etc/lms/postgres.env

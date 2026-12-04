@@ -163,7 +163,7 @@ module "db" {
   port     = "5432"
 
   iam_database_authentication_enabled = true
-  password_wo                         = var.rds_password
+  password_wo                         = var.db_password
   password_wo_version                 = 1
   manage_master_user_password         = false # By default, the module will store the password in Secrets Manager
 
@@ -236,11 +236,11 @@ resource "aws_iam_policy" "ec2_rds_connect" {
   })
 }
 
-# Fail plan/apply early if Docker Postgres is enabled without a password.
-check "docker_postgresql_password_required" {
+# Fail plan/apply early if a database backend is on with an empty password.
+check "db_password_required" {
   assert {
-    condition     = !var.use_docker_postgresql || (var.docker_postgresql_password != null && var.docker_postgresql_password != "")
-    error_message = "docker_postgresql_password is required when use_docker_postgresql is true."
+    condition     = (!var.enable_rds && !var.use_docker_postgresql) || var.db_password != ""
+    error_message = "db_password must be non-empty when enable_rds or use_docker_postgresql is true."
   }
 }
 
@@ -330,9 +330,9 @@ module "ec2_instance" {
 
   # Initialization script
   user_data = templatefile("${path.module}/scripts/ec2-init.sh.tftpl", {
-    use_docker_postgresql      = var.use_docker_postgresql
-    docker_postgresql_password = coalesce(var.docker_postgresql_password, "")
-    docker_postgresql_db       = "${var.project_name}_${var.environment}_db"
+    use_docker_postgresql = var.use_docker_postgresql
+    db_password           = var.db_password
+    docker_postgresql_db  = "${var.project_name}_${var.environment}_db"
   })
   user_data_replace_on_change = true
 }

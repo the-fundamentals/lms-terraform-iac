@@ -69,13 +69,6 @@ variable "cognito_dummy_password" {
   sensitive   = true
 }
 
-variable "rds_password" {
-  type        = string
-  description = "RDS Database Password"
-  sensitive   = true
-  nullable    = false
-}
-
 variable "rds_iam_username" {
   type        = string
   description = "Postgres role used for IAM DB auth (must have rds_iam; matches spring.datasource.username)"
@@ -94,10 +87,11 @@ variable "use_docker_postgresql" {
   default     = false
 }
 
-variable "docker_postgresql_password" {
+# One secret for whichever backend is on. RDS uses it as master user lms_admin;
+# Docker Postgres uses it as role lms_app. Same string, different roles.
+variable "db_password" {
   type        = string
-  description = "Password for the lms_app Docker Postgres user. Required when use_docker_postgresql is true."
+  description = "Database password. RDS master (lms_admin) when enable_rds; Docker role lms_app when use_docker_postgresql."
   sensitive   = true
-  default     = null
-  nullable    = true
+  nullable    = false
 }

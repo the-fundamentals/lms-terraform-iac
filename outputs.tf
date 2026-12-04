@@ -42,9 +42,9 @@ locals {
   db_username = var.enable_rds ? var.rds_iam_username : (
     var.use_docker_postgresql ? "lms_app" : ""
   )
-  # RDS auth is an IAM token, so there is no static password. Docker uses the real one.
+  # RDS auth is an IAM token, so the app gets no static password. Docker uses db_password.
   db_password = var.enable_rds ? "" : (
-    var.use_docker_postgresql ? coalesce(var.docker_postgresql_password, "") : ""
+    var.use_docker_postgresql ? var.db_password : ""
   )
 }
 

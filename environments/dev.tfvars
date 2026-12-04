@@ -18,5 +18,5 @@ cognito_logout_urls = [
 
 enable_rds = false
 
-# Docker Postgres on EC2 when RDS is off. Password via -var / TF_VAR_docker_postgresql_password.
+# Docker Postgres on EC2 when RDS is off. Password via -var / TF_VAR_db_password.
 use_docker_postgresql = true
