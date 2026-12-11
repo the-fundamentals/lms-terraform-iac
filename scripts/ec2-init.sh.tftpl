@@ -1,35 +1,147 @@
 #!/bin/bash
 set -euxo pipefail
 
+# =============================================================================
+# Packages
+# =============================================================================
+# docker: app containers (+ optional local Postgres when RDS is off)
+# postgresql15: psql client for admin
 dnf update -y
-# docker: run app containers (+ optional local Postgres when RDS is off)
-# postgresql15: psql client for admin (server stays on RDS or in Docker below)
 dnf install -y docker postgresql15
 
-# Cap container logs to max 10 megabytes and 3 files
+# AWS CLI v2 is usually on AL2023 AMIs; install only if missing.
+if ! command -v aws >/dev/null 2>&1; then
+  dnf install -y awscli-2
+fi
+
+# =============================================================================
+# Docker host
+# =============================================================================
+# Cap container logs (json-file): max 10 MB × 3 files.
 # Docs: https://docs.docker.com/engine/logging/drivers/json-file/
 cat >/etc/docker/daemon.json <<'EOF'
 { "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }
 EOF
 
-systemctl enable --now docker # enable = start on boot, --now = start immediately
-usermod -aG docker ec2-user # add ec2-user to docker group -> run docker without sudo
+systemctl enable --now docker
+usermod -aG docker ec2-user
 
-# Shared bridge for api + optional local Postgres (dns name: lms-postgres).
+# Shared bridge for api + optional local Postgres (DNS: lms-postgres).
 docker network create lms-net 2>/dev/null || true
 
-%{ if use_docker_postgresql ~}
-# Local Postgres for envs without RDS. API reaches it as lms-postgres:5432 on lms-net.
-# Env file avoids shell-metachar issues in the password; mode 600 limits host reads.
 install -d -m 700 /etc/lms
-install -d -m 755 /var/lib/lms-postgres
-cat >/etc/lms/postgres.env <<'LMS_POSTGRES_ENV_EOF'
-POSTGRES_USER=lms_app
-POSTGRES_PASSWORD=${docker_postgresql_password}
-POSTGRES_DB=${docker_postgresql_db}
-LMS_POSTGRES_ENV_EOF
+
+# =============================================================================
+# Fetch secrets (SSM Parameter Store by prefix)
+# =============================================================================
+# User data carries the prefix only — never secret values.
+# Dollar-dollar escapes leave shell variables for boot-time expansion.
+# set +x: keep decrypted values out of cloud-init xtrace logs.
+set +x
+export AWS_DEFAULT_REGION="${aws_region}"
+
+SSM_PREFIX="${ssm_secrets_prefix}"
+SSM_ENV_FILE="$(mktemp)"
+trap 'rm -f "$${SSM_ENV_FILE}"' EXIT
+
+NEXT_TOKEN=""
+while true; do
+  if [ -n "$${NEXT_TOKEN}" ]; then
+    RESP="$(aws ssm get-parameters-by-path \
+      --path "$${SSM_PREFIX}" \
+      --recursive \
+      --with-decryption \
+      --next-token "$${NEXT_TOKEN}" \
+      --output json)"
+  else
+    RESP="$(aws ssm get-parameters-by-path \
+      --path "$${SSM_PREFIX}" \
+      --recursive \
+      --with-decryption \
+      --output json)"
+  fi
+
+  # Trailing path segment → env var name (/lms/dev/DB_PASSWORD → DB_PASSWORD).
+  printf '%s\n' "$${RESP}" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for p in data.get("Parameters", []):
+    key = p["Name"].rstrip("/").rsplit("/", 1)[-1]
+    val = p["Value"].replace("\\", "\\\\").replace("\n", "\\n")
+    print(f"{key}={val}")
+' >> "$${SSM_ENV_FILE}"
+
+  NEXT_TOKEN="$(printf '%s\n' "$${RESP}" | python3 -c \
+    'import json, sys; print(json.load(sys.stdin).get("NextToken") or "")')"
+  [ -z "$${NEXT_TOKEN}" ] && break
+done
+
+# =============================================================================
+# Write env files
+# =============================================================================
+# db.env: API container (--env-file). Deploy must not overwrite this file.
+cp "$${SSM_ENV_FILE}" /etc/lms/db.env
+chmod 600 /etc/lms/db.env
+
+%{ if use_docker_postgresql ~}
+# postgres.env: official image wants POSTGRES_PASSWORD; SSM key is DB_PASSWORD.
+DB_PASSWORD_VALUE="$(awk -F= '/^DB_PASSWORD=/ { print substr($0, index($0, "=") + 1); exit }' "$${SSM_ENV_FILE}")"
+
+{
+  echo "POSTGRES_USER=lms_app"
+  echo "POSTGRES_DB=${docker_postgresql_db}"
+  echo "POSTGRES_PASSWORD=$${DB_PASSWORD_VALUE}"
+} >/etc/lms/postgres.env
 chmod 600 /etc/lms/postgres.env
 
+unset RESP NEXT_TOKEN SSM_PREFIX DB_PASSWORD_VALUE
+set -x
+
+# =============================================================================
+# Mount Postgres EBS volume
+# =============================================================================
+# Attachment is /dev/sdf; on Nitro that shows up as /dev/nvme* with serial = volume id
+# minus hyphens (vol-abc → volabc). Wait until the volume appears after attach.
+POSTGRES_DATA_DIR=/var/lib/lms-postgres
+EBS_VOLUME_ID="${postgres_ebs_volume_id}"
+EBS_SERIAL="$${EBS_VOLUME_ID//-/}"
+EBS_DEVICE=""
+
+for _ in $(seq 1 60); do
+  EBS_DEVICE="$(lsblk -dno NAME,SERIAL | awk -v s="$${EBS_SERIAL}" '$2 == s { print "/dev/" $1; exit }')"
+  if [ -n "$${EBS_DEVICE}" ] && [ -b "$${EBS_DEVICE}" ]; then
+    break
+  fi
+  sleep 2
+done
+
+if [ -z "$${EBS_DEVICE}" ] || [ ! -b "$${EBS_DEVICE}" ]; then
+  echo "Postgres EBS volume $${EBS_VOLUME_ID} (serial $${EBS_SERIAL}) not found" >&2
+  exit 1
+fi
+
+# New volume: no filesystem yet → format. Existing data: keep it.
+if ! blkid "$${EBS_DEVICE}" >/dev/null 2>&1; then
+  mkfs.ext4 -F "$${EBS_DEVICE}"
+fi
+
+install -d -m 755 "$${POSTGRES_DATA_DIR}"
+if ! mountpoint -q "$${POSTGRES_DATA_DIR}"; then
+  mount "$${EBS_DEVICE}" "$${POSTGRES_DATA_DIR}"
+fi
+
+EBS_UUID="$(blkid -s UUID -o value "$${EBS_DEVICE}")"
+if [ -n "$${EBS_UUID}" ] && ! grep -q "UUID=$${EBS_UUID}" /etc/fstab; then
+  echo "UUID=$${EBS_UUID} $${POSTGRES_DATA_DIR} ext4 defaults,nofail 0 2" >>/etc/fstab
+fi
+
+# PGDATA must be a subdirectory of the mount (ext4 has lost+found at the root).
+POSTGRES_PGDATA="$${POSTGRES_DATA_DIR}/pgdata"
+install -d -m 700 "$${POSTGRES_PGDATA}"
+
+# =============================================================================
+# Start local Postgres (Docker)
+# =============================================================================
 docker pull postgres:16.6
 docker rm -f lms-postgres 2>/dev/null || true
 docker run -d \
@@ -38,6 +150,9 @@ docker run -d \
   --restart unless-stopped \
   -p 127.0.0.1:5432:5432 \
   --env-file /etc/lms/postgres.env \
-  -v /var/lib/lms-postgres:/var/lib/postgresql/data \
+  -v "$${POSTGRES_PGDATA}:/var/lib/postgresql/data" \
   postgres:16.6
+%{ else ~}
+unset RESP NEXT_TOKEN SSM_PREFIX
+set -x
 %{ endif ~}

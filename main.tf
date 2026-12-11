@@ -5,7 +5,9 @@ data "aws_availability_zones" "available" {
 data "aws_caller_identity" "current" {}
 
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, var.az_count)
+  azs        = slice(data.aws_availability_zones.available.names, 0, var.az_count)
+  use_rds    = var.database_type == "rds"
+  use_docker = var.database_type == "docker"
 }
 
 #region VPC -------------------------------------------------------------------------------------------
@@ -123,7 +125,7 @@ module "s3_public" {
 #region RDS -------------------------------------------------------------------------------------------
 
 resource "aws_security_group" "rds" {
-  count = var.enable_rds ? 1 : 0
+  count = local.use_rds ? 1 : 0
 
   name        = "${var.project_name}-${var.environment}-rds"
   description = "Postgres access for LMS"
@@ -145,7 +147,7 @@ resource "aws_security_group" "rds" {
 }
 
 module "db" {
-  count = var.enable_rds ? 1 : 0
+  count = local.use_rds ? 1 : 0
 
   source = "terraform-aws-modules/rds/aws"
 
@@ -163,7 +165,7 @@ module "db" {
   port     = "5432"
 
   iam_database_authentication_enabled = true
-  password_wo                         = var.rds_password
+  password_wo                         = var.db_password
   password_wo_version                 = 1
   manage_master_user_password         = false # By default, the module will store the password in Secrets Manager
 
@@ -183,7 +185,7 @@ module "db" {
 
 #endregion
 
-#region EC2
+#region EC2 -------------------------------------------------------------------------------------------
 
 data "aws_ssm_parameter" "al2023_arm64" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
@@ -219,7 +221,7 @@ resource "aws_security_group" "ec2" {
 # Instance role: stable name (no prefix) so console/SSM docs stay predictable.
 # rds-db:connect is required for the AWS JDBC IAM plugin inside Docker on this host.
 resource "aws_iam_policy" "ec2_rds_connect" {
-  count = var.enable_rds ? 1 : 0
+  count = local.use_rds ? 1 : 0
 
   name        = "${var.project_name}-${var.environment}-ec2-rds-connect"
   description = "Allow EC2 app to IAM-authenticate to RDS as ${var.rds_iam_username}"
@@ -236,11 +238,11 @@ resource "aws_iam_policy" "ec2_rds_connect" {
   })
 }
 
-# Fail plan/apply early if Docker Postgres is enabled without a password.
-check "docker_postgresql_password_required" {
+# Fail plan/apply early if a database backend is on with an empty password.
+check "db_password_required" {
   assert {
-    condition     = !var.use_docker_postgresql || (var.docker_postgresql_password != null && var.docker_postgresql_password != "")
-    error_message = "docker_postgresql_password is required when use_docker_postgresql is true."
+    condition     = var.db_password != ""
+    error_message = "db_password must be non-empty (required for database_type rds or docker)."
   }
 }
 
@@ -295,6 +297,49 @@ resource "aws_iam_policy" "ec2_s3_storage" {
   })
 }
 
+# Boot-time secret pull: init reads the whole env prefix via GetParametersByPath.
+resource "aws_iam_policy" "ec2_ssm_parameters" {
+  name        = "${var.project_name}-${var.environment}-ec2-ssm-parameters"
+  description = "Allow EC2 init to read SSM SecureString secrets under the env prefix"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ssm:GetParameter",
+          "ssm:GetParameters",
+          "ssm:GetParametersByPath"
+        ]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/*"
+        ]
+      }
+    ]
+  })
+}
+
+# AZ from the subnet (not the instance) so the volume can exist before user_data renders.
+data "aws_subnet" "ec2" {
+  id = module.vpc.public_subnets[0]
+}
+
+# Durable Postgres data when Docker Postgres is on (API stays on instance store/root).
+resource "aws_ebs_volume" "postgres" {
+  count = local.use_docker ? 1 : 0
+
+  availability_zone = data.aws_subnet.ec2.availability_zone
+  size              = 20
+  type              = "gp3"
+  encrypted         = true
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-postgres-data"
+  }
+}
+
 module "ec2_instance" {
   source = "terraform-aws-modules/ec2-instance/aws"
 
@@ -314,10 +359,11 @@ module "ec2_instance" {
   iam_role_use_name_prefix    = false
   iam_role_policies = merge(
     {
-      SSM       = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-      S3Storage = aws_iam_policy.ec2_s3_storage.arn
+      SSM           = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      S3Storage     = aws_iam_policy.ec2_s3_storage.arn
+      SSMParameters = aws_iam_policy.ec2_ssm_parameters.arn
     },
-    var.enable_rds ? { RDSConnect = aws_iam_policy.ec2_rds_connect[0].arn } : {}
+    local.use_rds ? { RDSConnect = aws_iam_policy.ec2_rds_connect[0].arn } : {}
   )
 
   # Hop limit 2: Docker bridge is an extra hop; IMDSv2 default of 1 blocks
@@ -328,18 +374,31 @@ module "ec2_instance" {
     http_put_response_hop_limit = 2
   }
 
-  # Initialization script
+  # Initialization script — SSM *prefix* only; secrets fetched by path at boot.
   user_data = templatefile("${path.module}/scripts/ec2-init.sh.tftpl", {
-    use_docker_postgresql      = var.use_docker_postgresql
-    docker_postgresql_password = coalesce(var.docker_postgresql_password, "")
-    docker_postgresql_db       = "${var.project_name}_${var.environment}_db"
+    use_docker_postgresql  = local.use_docker
+    ssm_secrets_prefix     = "/${var.project_name}/${var.environment}"
+    docker_postgresql_db   = "${var.project_name}_${var.environment}_db"
+    aws_region             = var.aws_region
+    postgres_ebs_volume_id = try(aws_ebs_volume.postgres[0].id, "")
   })
   user_data_replace_on_change = true
+
+  # Explicit: Parameter Store must exist before boot can GetParametersByPath.
+  depends_on = [module.ssm_parameter]
+}
+
+resource "aws_volume_attachment" "postgres" {
+  count = local.use_docker ? 1 : 0
+
+  device_name = "/dev/sdf"
+  volume_id   = aws_ebs_volume.postgres[0].id
+  instance_id = module.ec2_instance.id
 }
 
 #endregion
 
-#region IAM Role
+#region IAM Role -------------------------------------------------------------------------------------------
 
 # OIDC provider is owned by bootstrap CloudFormation (account-wide; only one allowed).
 data "aws_iam_openid_connect_provider" "github" {
@@ -397,6 +456,34 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
       }
     ]
   })
+}
+
+#endregion
+
+#region SSM Parameter Store -------------------------------------------------------------------------------------------
+
+# One SSM key. Trailing path segment becomes the env var name at boot
+# (/lms/<env>/DB_PASSWORD → DB_PASSWORD). Boot remaps to POSTGRES_PASSWORD for Docker.
+# SecureString uses value_wo under the hood (not in state). Bump value_wo_version to rotate.
+locals {
+  ssm_secrets = {
+    DB_PASSWORD = {
+      value            = var.db_password
+      value_wo_version = 1
+    }
+  }
+}
+
+module "ssm_parameter" {
+  source  = "terraform-aws-modules/ssm-parameter/aws"
+  version = "~> 2.1"
+
+  for_each = local.ssm_secrets
+
+  name             = "/${var.project_name}/${var.environment}/${each.key}"
+  value            = each.value.value
+  secure_type      = true
+  value_wo_version = each.value.value_wo_version
 }
 
 #endregion
