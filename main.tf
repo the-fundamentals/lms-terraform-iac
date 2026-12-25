@@ -453,6 +453,11 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
         Effect   = "Allow"
         Action   = ["ssm:GetCommandInvocation"]
         Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:DescribeInstanceStatus"]
+        Resource = "*"
       }
     ]
   })
