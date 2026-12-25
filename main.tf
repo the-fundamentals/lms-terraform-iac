@@ -398,6 +398,54 @@ resource "aws_volume_attachment" "postgres" {
 
 #endregion
 
+#region EC2 Scheduler -------------------------------------------------------------------------------------
+
+resource "aws_iam_role" "ec2_instance_scheduled_scaling" {
+  name = "${var.project_name}-${var.environment}-server-scheduler"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "scheduler.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "ec2_instance_scheduled_scaling" {
+  name = "stop-server"
+  role = aws_iam_role.ec2_instance_scheduled_scaling.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:StopInstances"]
+        Resource = module.ec2_instance.arn
+      }
+    ]
+  })
+}
+
+resource "aws_scheduler_schedule" "ec2_instance_scheduled_scaling" {
+  name                = "${var.project_name}-${var.environment}-server-scheduled-scaling"
+  schedule_expression = "rate(1 hour)"
+  target {
+    arn      = "arn:aws:scheduler:::aws-sdk:ec2:stopInstances"
+    role_arn = aws_iam_role.ec2_instance_scheduled_scaling.arn
+    input    = jsonencode({ InstanceIds = [module.ec2_instance.id] })
+  }
+  flexible_time_window {
+    mode = "OFF"
+  }
+}
+
+#endregion
+
 #region IAM Role -------------------------------------------------------------------------------------------
 
 # OIDC provider is owned by bootstrap CloudFormation (account-wide; only one allowed).
