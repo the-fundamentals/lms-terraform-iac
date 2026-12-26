@@ -69,28 +69,16 @@ variable "cognito_dummy_password" {
   sensitive   = true
 }
 
-variable "rds_iam_username" {
+variable "db_username" {
   type        = string
-  description = "Postgres role used for IAM DB auth (must have rds_iam; matches spring.datasource.username)"
+  description = "Docker Postgres role used by the API."
   default     = "lms_app"
+  nullable    = false
 }
 
-variable "database_type" {
-  type        = string
-  description = "Database backend: \"rds\" (managed Postgres) or \"docker\" (Postgres on EC2)."
-  default     = "docker"
-
-  validation {
-    condition     = contains(["rds", "docker"], var.database_type)
-    error_message = "database_type must be \"rds\" or \"docker\"."
-  }
-}
-
-# One secret for whichever backend is on. RDS uses it as master user lms_admin;
-# Docker Postgres uses it as role lms_app. Same string, different roles.
 variable "db_password" {
   type        = string
-  description = "Database password. RDS master (lms_admin) when database_type is rds; Docker role lms_app when docker."
+  description = "Docker Postgres password for db_username."
   sensitive   = true
   nullable    = false
 }

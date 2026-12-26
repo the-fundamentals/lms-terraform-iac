@@ -31,22 +31,10 @@ locals {
   api_public_ip = module.ec2_instance.public_ip
   api_base_url  = local.api_public_ip == null || local.api_public_ip == "" ? "" : "http://${local.api_public_ip}"
 
-  db_name     = "${var.project_name}_${var.environment}_db"
-  rds_address = one(module.db[*].db_instance_address)
-  rds_port    = one(module.db[*].db_instance_port)
+  db_name = "${var.project_name}_${var.environment}_db"
 
-  # RDS: IAM user + AWS JDBC wrapper (application-dev.yml). Docker: password auth on lms-net.
-  db_url = var.database_type == "rds" ? "jdbc:aws-wrapper:postgresql://${local.rds_address}:${local.rds_port}/${local.db_name}" : (
-    var.database_type == "docker" ? "jdbc:postgresql://lms-postgres:5432/${local.db_name}" : ""
-  )
-  db_username = var.database_type == "rds" ? var.rds_iam_username : (
-    var.database_type == "docker" ? "lms_app" : ""
-  )
-  # RDS: IAM token (empty). Docker on EC2: password is fetched from SSM at boot into
-  # /etc/lms/db.env — do not re-embed it here. Local .env copies can still use TF_VAR.
-  db_password = var.database_type == "rds" ? "" : (
-    var.database_type == "docker" ? var.db_password : ""
-  )
+  # Password auth over lms-net. On EC2 the password is fetched from SSM at boot, not from this output.
+  db_url = "jdbc:postgresql://lms-postgres:5432/${local.db_name}"
 }
 
 output "web_management_env" {
@@ -71,8 +59,8 @@ COGNITO_CLIENT_FULL_DOMAIN=${local.cognito_hosted_ui_url}
 COGNITO_JWT_DOMAIN=${local.cognito_jwt_domain}
 
 DB_URL=${local.db_url}
-DB_USERNAME=${local.db_username}
-DB_PASSWORD=${local.db_password}
+DB_USERNAME=${var.db_username}
+DB_PASSWORD=${var.db_password}
 
 AWS_REGION=${var.aws_region}
 SERVER_PORT=8080
@@ -84,6 +72,6 @@ output "github_deploy_role_arn" {
 }
 
 output "ec2_iam_role_name" {
-  description = "EC2 instance IAM role (SSM + rds-db:connect)"
+  description = "EC2 instance IAM role (SSM + S3)"
   value       = module.ec2_instance.iam_role_name
 }
