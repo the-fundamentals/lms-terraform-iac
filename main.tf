@@ -528,6 +528,10 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
 # SecureString uses value_wo under the hood (not in state). Bump value_wo_version to rotate.
 locals {
   db_ssm_parameters = {
+    DB_URL = {
+      value            = local.db_url
+      value_wo_version = 1
+    }
     DB_PASSWORD = {
       value            = var.db_password
       value_wo_version = 1
