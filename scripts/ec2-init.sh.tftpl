@@ -79,16 +79,12 @@ done
 # =============================================================================
 # Write env files
 # =============================================================================
-# db.env: API container (--env-file). Deploy must not overwrite this file.
-cp "$${SSM_ENV_FILE}" /etc/lms/db.env
-chmod 600 /etc/lms/db.env
-
 %{ if use_docker_postgresql ~}
 # postgres.env: official image wants POSTGRES_PASSWORD; SSM key is DB_PASSWORD.
 DB_PASSWORD_VALUE="$(awk -F= '/^DB_PASSWORD=/ { print substr($0, index($0, "=") + 1); exit }' "$${SSM_ENV_FILE}")"
 
 {
-  echo "POSTGRES_USER=lms_app"
+  echo "POSTGRES_USER=${docker_postgresql_user}"
   echo "POSTGRES_DB=${docker_postgresql_db}"
   echo "POSTGRES_PASSWORD=$${DB_PASSWORD_VALUE}"
 } >/etc/lms/postgres.env

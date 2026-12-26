@@ -6,8 +6,7 @@ data "aws_caller_identity" "current" {}
 
 locals {
   azs        = slice(data.aws_availability_zones.available.names, 0, var.az_count)
-  use_rds    = var.database_type == "rds"
-  use_docker = var.database_type == "docker"
+  use_docker = true # Docker Postgres on EC2 is the only backend (RDS is commented out below).
 }
 
 #region VPC -------------------------------------------------------------------------------------------
@@ -124,64 +123,66 @@ module "s3_public" {
 
 #region RDS -------------------------------------------------------------------------------------------
 
-resource "aws_security_group" "rds" {
-  count = local.use_rds ? 1 : 0
+# Completely disabled and to be replaced with another cheaper service
 
-  name        = "${var.project_name}-${var.environment}-rds"
-  description = "Postgres access for LMS"
-  vpc_id      = module.vpc.vpc_id
+# resource "aws_security_group" "rds" {
+#   count = local.use_rds ? 1 : 0
 
-  ingress {
-    from_port       = 5432
-    to_port         = 5432
-    protocol        = "tcp"
-    security_groups = [aws_security_group.ec2.id] // Only allow traffic from EC2.
-  }
+#   name        = "${var.project_name}-${var.environment}-rds"
+#   description = "Postgres access for LMS"
+#   vpc_id      = module.vpc.vpc_id
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-}
+#   ingress {
+#     from_port       = 5432
+#     to_port         = 5432
+#     protocol        = "tcp"
+#     security_groups = [aws_security_group.ec2.id] // Only allow traffic from EC2.
+#   }
 
-module "db" {
-  count = local.use_rds ? 1 : 0
+#   egress {
+#     from_port   = 0
+#     to_port     = 0
+#     protocol    = "-1"
+#     cidr_blocks = ["0.0.0.0/0"]
+#   }
+# }
 
-  source = "terraform-aws-modules/rds/aws"
+# module "db" {
+#   count = local.use_rds ? 1 : 0
 
-  identifier = "${var.project_name}-${var.environment}-rds"
+#   source = "terraform-aws-modules/rds/aws"
 
-  engine            = "postgres"
-  engine_version    = "18.6" # `aws rds describe-db-engine-versions --engine postgres --query 'DBEngineVersions[].EngineVersion'`
-  family            = "postgres18"
-  instance_class    = "db.t4g.micro"
-  allocated_storage = 20
-  storage_type      = "gp3"
+#   identifier = "${var.project_name}-${var.environment}-rds"
 
-  db_name  = "${var.project_name}_${var.environment}_db"
-  username = "lms_admin"
-  port     = "5432"
+#   engine            = "postgres"
+#   engine_version    = "18.6" # `aws rds describe-db-engine-versions --engine postgres --query 'DBEngineVersions[].EngineVersion'`
+#   family            = "postgres18"
+#   instance_class    = "db.t4g.micro"
+#   allocated_storage = 20
+#   storage_type      = "gp3"
 
-  iam_database_authentication_enabled = true
-  password_wo                         = var.db_password
-  password_wo_version                 = 1
-  manage_master_user_password         = false # By default, the module will store the password in Secrets Manager
+#   db_name  = "${var.project_name}_${var.environment}_db"
+#   username = "lms_admin"
+#   port     = "5432"
 
-  performance_insights_enabled = false
-  database_insights_mode       = null
-  skip_final_snapshot          = true
-  deletion_protection          = false
-  backup_retention_period      = 1
+#   iam_database_authentication_enabled = true
+#   password_wo                         = var.db_password
+#   password_wo_version                 = 1
+#   manage_master_user_password         = false # By default, the module will store the password in Secrets Manager
 
-  # VPC & Network
-  vpc_security_group_ids = [aws_security_group.rds[0].id]
-  subnet_ids             = module.vpc.private_subnets
-  create_db_subnet_group = true
-  publicly_accessible    = false
-  storage_encrypted      = true
-}
+#   performance_insights_enabled = false
+#   database_insights_mode       = null
+#   skip_final_snapshot          = true
+#   deletion_protection          = false
+#   backup_retention_period      = 1
+
+#   # VPC & Network
+#   vpc_security_group_ids = [aws_security_group.rds[0].id]
+#   subnet_ids             = module.vpc.private_subnets
+#   create_db_subnet_group = true
+#   publicly_accessible    = false
+#   storage_encrypted      = true
+# }
 
 #endregion
 
@@ -218,31 +219,31 @@ resource "aws_security_group" "ec2" {
   }
 }
 
-# Instance role: stable name (no prefix) so console/SSM docs stay predictable.
-# rds-db:connect is required for the AWS JDBC IAM plugin inside Docker on this host.
-resource "aws_iam_policy" "ec2_rds_connect" {
-  count = local.use_rds ? 1 : 0
+# # Instance role: stable name (no prefix) so console/SSM docs stay predictable.
+# # rds-db:connect is required for the AWS JDBC IAM plugin inside Docker on this host.
+# resource "aws_iam_policy" "ec2_rds_connect" {
+#   count = local.use_rds ? 1 : 0
 
-  name        = "${var.project_name}-${var.environment}-ec2-rds-connect"
-  description = "Allow EC2 app to IAM-authenticate to RDS as ${var.rds_iam_username}"
+#   name        = "${var.project_name}-${var.environment}-ec2-rds-connect"
+#   description = "Allow EC2 app to IAM-authenticate to RDS as ${var.rds_iam_username}"
 
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = "rds-db:connect"
-        Resource = "arn:aws:rds-db:${var.aws_region}:${data.aws_caller_identity.current.account_id}:dbuser:${module.db[0].db_instance_resource_id}/${var.rds_iam_username}"
-      }
-    ]
-  })
-}
+#   policy = jsonencode({
+#     Version = "2012-10-17"
+#     Statement = [
+#       {
+#         Effect   = "Allow"
+#         Action   = "rds-db:connect"
+#         Resource = "arn:aws:rds-db:${var.aws_region}:${data.aws_caller_identity.current.account_id}:dbuser:${module.db[0].db_instance_resource_id}/${var.rds_iam_username}"
+#       }
+#     ]
+#   })
+# }
 
-# Fail plan/apply early if a database backend is on with an empty password.
+# Fail plan/apply early on an empty database password.
 check "db_password_required" {
   assert {
     condition     = var.db_password != ""
-    error_message = "db_password must be non-empty (required for database_type rds or docker)."
+    error_message = "db_password must be non-empty."
   }
 }
 
@@ -357,14 +358,12 @@ module "ec2_instance" {
   create_iam_instance_profile = true
   iam_role_name               = "${var.project_name}-${var.environment}-ec2"
   iam_role_use_name_prefix    = false
-  iam_role_policies = merge(
-    {
-      SSM           = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-      S3Storage     = aws_iam_policy.ec2_s3_storage.arn
-      SSMParameters = aws_iam_policy.ec2_ssm_parameters.arn
-    },
-    local.use_rds ? { RDSConnect = aws_iam_policy.ec2_rds_connect[0].arn } : {}
-  )
+  iam_role_policies = {
+    SSM           = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+    S3Storage     = aws_iam_policy.ec2_s3_storage.arn
+    SSMParameters = aws_iam_policy.ec2_ssm_parameters.arn
+    # RDSConnect  = aws_iam_policy.ec2_rds_connect[0].arn
+  }
 
   # Hop limit 2: Docker bridge is an extra hop; IMDSv2 default of 1 blocks
   # InstanceProfileCredentialsProvider inside containers.
@@ -379,13 +378,14 @@ module "ec2_instance" {
     use_docker_postgresql  = local.use_docker
     ssm_secrets_prefix     = "/${var.project_name}/${var.environment}"
     docker_postgresql_db   = "${var.project_name}_${var.environment}_db"
+    docker_postgresql_user = var.db_username
     aws_region             = var.aws_region
     postgres_ebs_volume_id = try(aws_ebs_volume.postgres[0].id, "")
   })
   user_data_replace_on_change = true
 
   # Explicit: Parameter Store must exist before boot can GetParametersByPath.
-  depends_on = [module.ssm_parameter]
+  depends_on = [module.db_ssm_parameters]
 }
 
 resource "aws_volume_attachment" "postgres" {
@@ -513,30 +513,60 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
 
 #endregion
 
-#region SSM Parameter Store -------------------------------------------------------------------------------------------
+#region DB SSM Parameters -------------------------------------------------------------------------------------------
 
-# One SSM key. Trailing path segment becomes the env var name at boot
-# (/lms/<env>/DB_PASSWORD → DB_PASSWORD). Boot remaps to POSTGRES_PASSWORD for Docker.
+# Database credentials only, under /<project>/<env>/db/. Trailing path segment becomes the
+# env var and Spring property name (/lms/<env>/db/DB_PASSWORD → DB_PASSWORD). Boot remaps to POSTGRES_PASSWORD for Docker.
 # SecureString uses value_wo under the hood (not in state). Bump value_wo_version to rotate.
 locals {
-  ssm_secrets = {
+  db_ssm_parameters = {
     DB_PASSWORD = {
       value            = var.db_password
+      value_wo_version = 1
+    }
+    DB_USERNAME = {
+      value            = var.db_username
       value_wo_version = 1
     }
   }
 }
 
-module "ssm_parameter" {
+module "db_ssm_parameters" {
   source  = "terraform-aws-modules/ssm-parameter/aws"
   version = "~> 2.1"
 
-  for_each = local.ssm_secrets
+  for_each = local.db_ssm_parameters
 
-  name             = "/${var.project_name}/${var.environment}/${each.key}"
+  name             = "/${var.project_name}/${var.environment}/db/${each.key}"
   value            = each.value.value
   secure_type      = true
   value_wo_version = each.value.value_wo_version
+}
+
+#endregion
+
+#region Cognito SSM Parameters --------------------------------------------------------------------------------------
+
+# Used by EC2: the API reads these at startup from /<project>/<env>/cognito/.
+# Not secrets, so plain String parameters.
+locals {
+  cognito_ssm_parameters = {
+    COGNITO_USER_POOL_ID  = local.cognito_pool_id
+    COGNITO_APP_CLIENT_ID = local.cognito_client_id
+    COGNITO_BASE_DOMAIN   = local.cognito_hosted_ui_url
+    COGNITO_JWT_DOMAIN    = local.cognito_jwt_domain
+  }
+}
+
+module "cognito_ssm_parameters" {
+  source  = "terraform-aws-modules/ssm-parameter/aws"
+  version = "~> 2.1"
+
+  for_each = local.cognito_ssm_parameters
+
+  name        = "/${var.project_name}/${var.environment}/cognito/${each.key}"
+  value       = each.value
+  secure_type = false
 }
 
 #endregion

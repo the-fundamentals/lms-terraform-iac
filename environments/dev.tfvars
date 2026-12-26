@@ -16,5 +16,4 @@ cognito_logout_urls = [
   "http://localhost:3000/",
 ]
 
-# "rds" | "docker". Password → SSM via TF_VAR_db_password; EC2 pulls at boot when docker.
-database_type = "docker"
+# Password → SSM via TF_VAR_db_password; EC2 pulls at boot.

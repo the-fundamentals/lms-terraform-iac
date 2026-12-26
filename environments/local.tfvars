@@ -20,5 +20,4 @@ cognito_dummy_user_email  = "user@example.com"
 cognito_dummy_admin_email = "admin@example.com"
 cognito_dummy_password    = "..."
 
-# "rds" | "docker". Password → SSM via TF_VAR_db_password; EC2 pulls at boot when docker.
-database_type = "docker"
+# Password → SSM via TF_VAR_db_password; EC2 pulls at boot.
