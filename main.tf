@@ -398,6 +398,18 @@ resource "aws_volume_attachment" "postgres" {
 
 #endregion
 
+#region Route53 primary hosted zone -------------------------------------------------------------------------------------
+
+resource "aws_route53_zone" "fundamentals_io_vn" {
+  name = "fundamentals.io.vn"
+}
+
+#endregion
+
+#region EC2 IP Address Dynamic Assigner -------------------------------------------------------------------------------------
+
+#endregion
+
 #region EC2 Scheduler -------------------------------------------------------------------------------------
 
 resource "aws_iam_role" "ec2_instance_scheduled_scaling" {
