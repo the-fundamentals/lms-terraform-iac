@@ -585,14 +585,11 @@ module "cognito_ssm_parameters" {
 
 #region Deploy SSM Parameters ---------------------------------------------------------------------------------------
 
-# Used by GitHub Actions: the lms-core-api deploy reads the instance to target and the
-# Spring profile, so neither needs a manual GitHub variable.
+# Used by GitHub Actions: the lms-core-api deploy looks up the instance to target,
+# so a replaced instance needs no manual GitHub variable update.
 locals {
   deploy_ssm_parameters = {
     EC2_INSTANCE_ID = module.ec2_instance.id
-    # Set on the API container by the deploy. Cannot come from the Spring import,
-    # because the profile is what triggers that import.
-    SPRING_PROFILES_ACTIVE = var.environment
   }
 }
 
