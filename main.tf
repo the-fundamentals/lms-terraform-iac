@@ -498,6 +498,14 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
         ]
       },
       {
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/deploy",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/deploy/*"
+        ]
+      },
+      {
         Effect   = "Allow"
         Action   = ["ssm:GetCommandInvocation"]
         Resource = "*"
@@ -565,6 +573,29 @@ module "cognito_ssm_parameters" {
   for_each = local.cognito_ssm_parameters
 
   name        = "/${var.project_name}/${var.environment}/cognito/${each.key}"
+  value       = each.value
+  secure_type = false
+}
+
+#endregion
+
+#region Deploy SSM Parameters ---------------------------------------------------------------------------------------
+
+# Used by GitHub Actions: the lms-core-api deploy looks up the instance to target,
+# so a replaced instance needs no manual GitHub variable update.
+locals {
+  deploy_ssm_parameters = {
+    EC2_INSTANCE_ID = module.ec2_instance.id
+  }
+}
+
+module "deploy_ssm_parameters" {
+  source  = "terraform-aws-modules/ssm-parameter/aws"
+  version = "~> 2.1"
+
+  for_each = local.deploy_ssm_parameters
+
+  name        = "/${var.project_name}/${var.environment}/deploy/${each.key}"
   value       = each.value
   secure_type = false
 }
