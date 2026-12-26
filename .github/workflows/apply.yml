@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   terraform-plan:
-    name: Plan
+    name: 📃 Plan
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: dev
@@ -95,13 +95,21 @@ jobs:
             tfplan.txt
           key: tfplan-${{ github.run_id }}
 
-  terraform-apply-dev:
-    name: Apply (dev)
+  terraform-apply-dev-approval-gate:
+    name: 🔒 Dev Approval Gate
     needs: terraform-plan
+    runs-on: ubuntu-latest
+    environment: dev-approval-gate
+    steps:
+      - run: echo "Dev deployment approved"
+  
+  terraform-apply-dev:
+    name: 🚀 Apply Dev
+    needs: [terraform-plan, terraform-apply-dev-approval-gate]
     if: needs.terraform-plan.outputs.terraform_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: dev-apply
+    environment: dev
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
