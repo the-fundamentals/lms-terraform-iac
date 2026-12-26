@@ -98,6 +98,7 @@ jobs:
   terraform-apply-dev-approval-gate:
     name: 🔒 Dev Approval Gate
     needs: terraform-plan
+    if: needs.terraform-plan.outputs.terraform_changed == 'true'
     runs-on: ubuntu-latest
     environment: dev-approval-gate
     steps:
