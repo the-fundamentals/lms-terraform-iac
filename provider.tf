@@ -1,8 +1,8 @@
 terraform {
   backend "s3" {
-    bucket = "bootstrap-lms-terraform-state"
-    key = "terraform.tfstate"
-    region = "us-east-1"
+    bucket  = "bootstrap-lms-terraform-state"
+    key     = "terraform.tfstate"
+    region  = "us-east-1"
     encrypt = true
   }
 
@@ -23,6 +23,10 @@ terraform {
       source  = "hashicorp/http"
       version = "3.6.2"
     }
+    neon = {
+      source  = "neondatabase/neon"
+      version = "0.19.0-beta.5"
+    }
   }
 }
 
@@ -36,3 +40,5 @@ provider "aws" {
     }
   }
 }
+
+provider "neon" {}

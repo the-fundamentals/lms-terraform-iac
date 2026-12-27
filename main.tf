@@ -186,6 +186,17 @@ module "s3_public" {
 
 #endregion
 
+#region Neon -------------------------------------------------------------------------------------------
+
+module "neon_database" {
+  source = "./modules/neon_database"
+
+  project_name = var.project_name
+  environment  = var.environment
+}
+
+#endregion
+
 #region EC2 -------------------------------------------------------------------------------------------
 
 data "aws_ssm_parameter" "al2023_arm64" {
