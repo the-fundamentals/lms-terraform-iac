@@ -353,6 +353,8 @@ module "ec2_instance" {
   ami_ssm_parameter = data.aws_ssm_parameter.al2023_arm64.name
   # create_spot_instance = true // Keep this enabled for dev, although traffic might be interrupted
 
+  ignore_ami_changes = true
+
   subnet_id              = module.vpc.public_subnets[0]
   create_security_group  = false
   monitoring             = false
@@ -479,6 +481,55 @@ module "ec2_dynamic_ip_assigner" {
   }
 }
 EOF
+}
+
+resource "aws_cloudwatch_event_rule" "ec2_state_running" {
+  name        = "${var.project_name}-${var.environment}-ec2-state-running"
+  description = "Capture EC2 state switching to running"
+
+  event_bus_name = "default"
+  event_pattern = jsonencode({
+    "source" : ["aws.ec2"],
+    "detail-type" : ["EC2 Instance State-change Notification"],
+    "detail" : {
+      "instance-id" : ["i-00c7672e331a15abd"],
+      "state" : ["running"]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "ec2_state_running" {
+  rule     = aws_cloudwatch_event_rule.ec2_state_running.name
+  arn      = module.ec2_dynamic_ip_assigner.state_machine_arn
+  role_arn = aws_iam_role.ec2_state_running.arn
+}
+
+resource "aws_iam_role" "ec2_state_running" {
+  name = "${var.project_name}-${var.environment}-ec2-state-running-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Service = "events.amazonaws.com"
+      }
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ec2_state_running" {
+  name = "${var.project_name}-${var.environment}-ec2-state-running-policy"
+  role = aws_iam_role.ec2_state_running.id
+
+  policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [{
+      Effect   = "Allow",
+      Action   = ["states:StartExecution"],
+      Resource = "${module.ec2_dynamic_ip_assigner.state_machine_arn}"
+    }]
+  })
 }
 
 #endregion
