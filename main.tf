@@ -492,7 +492,7 @@ resource "aws_cloudwatch_event_rule" "ec2_state_running" {
     "source" : ["aws.ec2"],
     "detail-type" : ["EC2 Instance State-change Notification"],
     "detail" : {
-      "instance-id" : ["i-00c7672e331a15abd"],
+      "instance-id" : [module.ec2_instance.id],
       "state" : ["running"]
     }
   })
