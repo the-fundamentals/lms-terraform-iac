@@ -82,3 +82,9 @@ variable "db_password" {
   sensitive   = true
   nullable    = false
 }
+
+variable "domain_name" {
+  type        = string
+  description = "Apex domain for the public Route 53 hosted zone."
+  default     = "fundamentals.io.vn"
+}
