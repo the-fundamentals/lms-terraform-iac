@@ -401,12 +401,82 @@ resource "aws_volume_attachment" "postgres" {
 #region Route53 primary hosted zone -------------------------------------------------------------------------------------
 
 resource "aws_route53_zone" "fundamentals_io_vn" {
-  name = "fundamentals.io.vn"
+  name = var.domain_name
 }
 
 #endregion
 
-#region EC2 IP Address Dynamic Assigner -------------------------------------------------------------------------------------
+#region EC2 IP Address Dynamic Step Functions Assigner -------------------------------------------------------------------------------------
+
+resource "aws_route53_record" "api" {
+  zone_id = aws_route53_zone.fundamentals_io_vn.zone_id
+  name    = "api.${var.domain_name}"
+  type    = "A"
+  ttl     = 60
+  records = [coalesce(module.ec2_instance.public_ip, "192.0.2.1")] # If EC2 is stopped, then use a placeholder IP (don't fail the apply)
+
+  lifecycle {
+    ignore_changes = [records]
+  }
+}
+
+module "ec2_dynamic_ip_assigner" {
+  source = "terraform-aws-modules/step-functions/aws"
+
+  name                     = "${var.project_name}-${var.environment}-ec2-dynamic-ip-assigner"
+  attach_policy_statements = true
+  policy_statements = {
+    describe_instance = {
+      effect    = "Allow",
+      actions   = ["ec2:DescribeInstances"],
+      resources = ["*"]
+    }
+    update_route53_dns = {
+      effect    = "Allow",
+      actions   = ["route53:changeResourceRecordSets"],
+      resources = [aws_route53_zone.fundamentals_io_vn.arn]
+    }
+  }
+  definition = <<EOF
+{
+  "Comment": "Point api DNS at the instance's current public IP",
+  "QueryLanguage": "JSONata",
+  "StartAt": "Get public IP",
+  "States": {
+    "Get public IP": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:describeInstances",
+      "Arguments": {
+        "InstanceIds": ["{% $states.input.detail.`instance-id` %}"]
+      },
+      "Output": {
+        "publicIp": "{% $states.result.Reservations[0].Instances[0].PublicIpAddress %}"
+      },
+      "Next": "Update DNS record"
+    },
+    "Update DNS record": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:route53:changeResourceRecordSets",
+      "Arguments": {
+        "HostedZoneId": "${aws_route53_zone.fundamentals_io_vn.zone_id}",
+        "ChangeBatch": {
+          "Changes": [{
+            "Action": "UPSERT",
+            "ResourceRecordSet": {
+              "Name": "api.${var.domain_name}",
+              "Type": "A",
+              "Ttl": 60,
+              "ResourceRecords": [{ "Value": "{% $states.input.publicIp %}" }]
+            }
+          }]
+        }
+      },
+      "End": true
+    }
+  }
+}
+EOF
+}
 
 #endregion
 
