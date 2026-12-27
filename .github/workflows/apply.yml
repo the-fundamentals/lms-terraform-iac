@@ -25,6 +25,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
     outputs:
       terraform_changed: ${{ steps.tf-change.outputs.terraform_changed }}
 
@@ -114,6 +115,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ROLE_TO_ASSUME: ${{ vars.ROLE_TO_ASSUME }}
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
 
     steps:
       - name: Checkout repository
