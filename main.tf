@@ -401,7 +401,7 @@ module "ec2_instance" {
   user_data_replace_on_change = true
 
   # Explicit: Parameter Store must exist before boot can GetParametersByPath.
-  depends_on = [module.db_ssm_parameters]
+  depends_on = [aws_ssm_parameter.db, aws_ssm_parameter.db_password]
 }
 
 resource "aws_volume_attachment" "postgres" {
@@ -670,36 +670,31 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
 
 #region DB SSM Parameters -------------------------------------------------------------------------------------------
 
-# Database credentials only, under /<project>/<env>/db/. Trailing path segment becomes the
+# Neon database credentials only, under /<project>/<env>/db/. Trailing path segment becomes the
 # env var and Spring property name (/lms/<env>/db/DB_PASSWORD → DB_PASSWORD). Boot remaps to POSTGRES_PASSWORD for Docker.
 # SecureString uses value_wo under the hood (not in state). Bump value_wo_version to rotate.
 locals {
   db_ssm_parameters = {
-    DB_URL = {
-      value            = local.db_url
-      value_wo_version = 1
-    }
-    DB_PASSWORD = {
-      value            = var.db_password
-      value_wo_version = 1
-    }
-    DB_USERNAME = {
-      value            = var.db_username
-      value_wo_version = 1
-    }
+    DB_URL      = local.db_url
+    DB_USERNAME = module.neon_database.database_user
   }
 }
 
-module "db_ssm_parameters" {
-  source  = "terraform-aws-modules/ssm-parameter/aws"
-  version = "~> 2.1"
-
+resource "aws_ssm_parameter" "db" {
   for_each = local.db_ssm_parameters
 
   name             = "/${var.project_name}/${var.environment}/db/${each.key}"
-  value            = each.value.value
-  secure_type      = true
-  value_wo_version = each.value.value_wo_version
+  type             = "SecureString"
+  value_wo         = each.value
+  value_wo_version = 2
+}
+
+# Separate because an ephemeral value cannot go in a for_each map.
+resource "aws_ssm_parameter" "db_password" {
+  name             = "/${var.project_name}/${var.environment}/db/DB_PASSWORD"
+  type             = "SecureString"
+  value_wo         = module.neon_database.database_password
+  value_wo_version = 2
 }
 
 #endregion
@@ -717,15 +712,12 @@ locals {
   }
 }
 
-module "cognito_ssm_parameters" {
-  source  = "terraform-aws-modules/ssm-parameter/aws"
-  version = "~> 2.1"
-
+resource "aws_ssm_parameter" "cognito" {
   for_each = local.cognito_ssm_parameters
 
-  name        = "/${var.project_name}/${var.environment}/cognito/${each.key}"
-  value       = each.value
-  secure_type = false
+  name           = "/${var.project_name}/${var.environment}/cognito/${each.key}"
+  type           = "String"
+  insecure_value = each.value
 }
 
 #endregion
@@ -740,15 +732,12 @@ locals {
   }
 }
 
-module "deploy_ssm_parameters" {
-  source  = "terraform-aws-modules/ssm-parameter/aws"
-  version = "~> 2.1"
-
+resource "aws_ssm_parameter" "deploy" {
   for_each = local.deploy_ssm_parameters
 
-  name        = "/${var.project_name}/${var.environment}/deploy/${each.key}"
-  value       = each.value
-  secure_type = false
+  name           = "/${var.project_name}/${var.environment}/deploy/${each.key}"
+  type           = "String"
+  insecure_value = each.value
 }
 
 #endregion

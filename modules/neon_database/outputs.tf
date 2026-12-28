@@ -12,3 +12,9 @@ output "database_user" {
   description = "Default database role."
   value       = neon_project.this.database_user
 }
+
+output "database_password" {
+  description = "Password of the default role. Only usable in write-only arguments."
+  value       = ephemeral.neon_role.owner.password
+  ephemeral   = true
+}
