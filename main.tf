@@ -360,7 +360,7 @@ module "ec2_instance" {
   # Module volume_tags would rename every attached volume, including the Postgres data volume.
   enable_volume_tags = false
 
-  instance_type     = "t4g.medium"
+  instance_type     = "t4g.small"
   ami_ssm_parameter = data.aws_ssm_parameter.al2023_arm64.name
   # create_spot_instance = true // Keep this enabled for dev, although traffic might be interrupted
 
