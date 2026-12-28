@@ -9,7 +9,8 @@ az_count = 2
 cognito_callback_urls = [
   "http://localhost:3000/callback",
   "http://localhost:8080/swagger-ui/oauth2-redirect.html",
-  "http://localhost:3000/sign-in"
+  "http://localhost:3000/sign-in",
+  "https://api.fundamentals.io.vn/swagger-ui/oauth2-redirect.html"
 ]
 
 cognito_logout_urls = [
