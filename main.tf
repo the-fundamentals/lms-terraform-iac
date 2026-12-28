@@ -697,6 +697,21 @@ resource "aws_ssm_parameter" "db_password" {
   value_wo_version = 2
 }
 
+moved {
+  from = module.db_ssm_parameters["DB_URL"].aws_ssm_parameter.this[0]
+  to   = aws_ssm_parameter.db["DB_URL"]
+}
+
+moved {
+  from = module.db_ssm_parameters["DB_USERNAME"].aws_ssm_parameter.this[0]
+  to   = aws_ssm_parameter.db["DB_USERNAME"]
+}
+
+moved {
+  from = module.db_ssm_parameters["DB_PASSWORD"].aws_ssm_parameter.this[0]
+  to   = aws_ssm_parameter.db_password
+}
+
 #endregion
 
 #region Cognito SSM Parameters --------------------------------------------------------------------------------------
