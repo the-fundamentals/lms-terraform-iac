@@ -31,10 +31,8 @@ locals {
   api_public_ip = module.ec2_instance.public_ip
   api_base_url  = local.api_public_ip == null || local.api_public_ip == "" ? "" : "http://${local.api_public_ip}"
 
-  db_name = "${var.project_name}_${var.environment}_db"
-
-  # Password auth over lms-net. On EC2 the password is fetched from SSM at boot, not from this output.
-  db_url = "jdbc:postgresql://lms-postgres:5432/${local.db_name}"
+  # Neon requires TLS. The password is not in this URL; the API reads it from SSM.
+  db_url = "jdbc:postgresql://${module.neon_database.database_host}/${module.neon_database.database_name}?sslmode=require"
 }
 
 output "web_management_env" {
@@ -49,7 +47,7 @@ EOT
 }
 
 output "core_api_env" {
-  description = "lms-core-api/src/main/resources/.env — same keys as .env.example. Sensitive: may contain the Docker Postgres password."
+  description = "lms-core-api/src/main/resources/.env — same keys as .env.example. DB_PASSWORD is blank: copy it from the Neon console."
   sensitive   = true
   value       = <<-EOT
 COGNITO_USER_POOL_ID=${local.cognito_pool_id}
@@ -59,8 +57,8 @@ COGNITO_CLIENT_FULL_DOMAIN=${local.cognito_hosted_ui_url}
 COGNITO_JWT_DOMAIN=${local.cognito_jwt_domain}
 
 DB_URL=${local.db_url}
-DB_USERNAME=${var.db_username}
-DB_PASSWORD=${var.db_password}
+DB_USERNAME=${module.neon_database.database_user}
+DB_PASSWORD=
 
 AWS_REGION=${var.aws_region}
 SERVER_PORT=8080
