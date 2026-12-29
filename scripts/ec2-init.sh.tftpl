@@ -28,3 +28,15 @@ usermod -aG docker ec2-user
 
 # Shared bridge for app containers; the API deploy joins it.
 docker network create lms-net 2>/dev/null || true
+
+# Start Caddy
+docker run \
+  -d \
+  -p 80:80 \
+  -p 443:443 \
+  --name caddy \
+  --restart unless-stopped \
+  --network lms-net \
+  -v caddy_data:/data \
+  caddy:2 \
+  caddy reverse-proxy --from ${api_domain} --to api:8080

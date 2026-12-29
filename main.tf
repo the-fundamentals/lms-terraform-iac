@@ -368,7 +368,9 @@ module "ec2_instance" {
     http_put_response_hop_limit = 2
   }
 
-  user_data                   = file("${path.module}/scripts/ec2-init.sh.tftpl")
+  user_data = templatefile("${path.module}/scripts/ec2-init.sh.tftpl", {
+    api_domain = "api.${var.domain_name}"
+  })
   user_data_replace_on_change = true
 }
 
