@@ -6,6 +6,9 @@ data "aws_caller_identity" "current" {}
 
 locals {
   azs = slice(data.aws_availability_zones.available.names, 0, var.az_count)
+
+  # Fixed identifier for the API server. The instance ID changes on replacement; this does not.
+  api_server_identifier = "98eeaef1-b2e2-426e-bda3-d856ef1c5860"
 }
 
 #region VPC -------------------------------------------------------------------------------------------
@@ -339,6 +342,10 @@ module "ec2_instance" {
 
   enable_volume_tags = false
 
+  instance_tags = {
+    Identifier = local.api_server_identifier
+  }
+
   instance_type     = "t4g.small"
   ami_ssm_parameter = data.aws_ssm_parameter.al2023_arm64.name
   # create_spot_instance = true // Keep this enabled for dev, although traffic might be interrupted
@@ -428,10 +435,19 @@ module "ec2_dynamic_ip_assigner" {
         "InstanceIds": ["{% $states.input.detail.`instance-id` %}"]
       },
       "Output": {
-        "publicIp": "{% $states.result.Reservations[0].Instances[0].PublicIpAddress %}"
+        "publicIp": "{% $states.result.Reservations[0].Instances[0].PublicIpAddress %}",
+        "isApiServer": "{% '${local.api_server_identifier}' in $states.result.Reservations[0].Instances[0].Tags[Key='Identifier'].Value %}"
       },
-      "Next": "Update DNS record"
+      "Next": "Check Instance Tag"
     },
+    "Check Instance Tag": {
+      "Type": "Choice",
+      "Choices": [
+        { "Condition": "{% $states.input.isApiServer %}", "Next": "Update DNS record" }
+      ],
+      "Default": "Skip"
+    },
+    "Skip": { "Type": "Succeed" },
     "Update DNS record": {
       "Type": "Task",
       "Resource": "arn:aws:states:::aws-sdk:route53:changeResourceRecordSets",
@@ -465,7 +481,6 @@ resource "aws_cloudwatch_event_rule" "ec2_state_running" {
     "source" : ["aws.ec2"],
     "detail-type" : ["EC2 Instance State-change Notification"],
     "detail" : {
-      "instance-id" : [module.ec2_instance.id],
       "state" : ["running"]
     }
   })
