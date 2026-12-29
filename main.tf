@@ -389,19 +389,8 @@ module "ec2_instance" {
     http_put_response_hop_limit = 2
   }
 
-  # Initialization script — SSM *prefix* only; secrets fetched by path at boot.
-  user_data = templatefile("${path.module}/scripts/ec2-init.sh.tftpl", {
-    use_docker_postgresql  = local.use_docker
-    ssm_secrets_prefix     = "/${var.project_name}/${var.environment}"
-    docker_postgresql_db   = "${var.project_name}_${var.environment}_db"
-    docker_postgresql_user = var.db_username
-    aws_region             = var.aws_region
-    postgres_ebs_volume_id = try(aws_ebs_volume.postgres[0].id, "")
-  })
+  user_data                   = file("${path.module}/scripts/ec2-init.sh.tftpl")
   user_data_replace_on_change = true
-
-  # Explicit: Parameter Store must exist before boot can GetParametersByPath.
-  depends_on = [aws_ssm_parameter.db, aws_ssm_parameter.db_password]
 }
 
 resource "aws_volume_attachment" "postgres" {
