@@ -5,8 +5,7 @@ data "aws_availability_zones" "available" {
 data "aws_caller_identity" "current" {}
 
 locals {
-  azs        = slice(data.aws_availability_zones.available.names, 0, var.az_count)
-  use_docker = true # Docker Postgres on EC2 is the only backend (RDS is commented out below).
+  azs = slice(data.aws_availability_zones.available.names, 0, var.az_count)
 }
 
 #region VPC -------------------------------------------------------------------------------------------
@@ -333,31 +332,11 @@ resource "aws_iam_policy" "ec2_ssm_parameters" {
   })
 }
 
-# AZ from the subnet (not the instance) so the volume can exist before user_data renders.
-data "aws_subnet" "ec2" {
-  id = module.vpc.public_subnets[0]
-}
-
-# Durable Postgres data when Docker Postgres is on (API stays on instance store/root).
-resource "aws_ebs_volume" "postgres" {
-  count = local.use_docker ? 1 : 0
-
-  availability_zone = data.aws_subnet.ec2.availability_zone
-  size              = 20
-  type              = "gp3"
-  encrypted         = true
-
-  tags = {
-    Name = "${var.project_name}-${var.environment}-postgres-data"
-  }
-}
-
 module "ec2_instance" {
   source = "terraform-aws-modules/ec2-instance/aws"
 
   name = "${var.project_name}-${var.environment}-server"
 
-  # Module volume_tags would rename every attached volume, including the Postgres data volume.
   enable_volume_tags = false
 
   instance_type     = "t4g.small"
@@ -391,14 +370,6 @@ module "ec2_instance" {
 
   user_data                   = file("${path.module}/scripts/ec2-init.sh.tftpl")
   user_data_replace_on_change = true
-}
-
-resource "aws_volume_attachment" "postgres" {
-  count = local.use_docker ? 1 : 0
-
-  device_name = "/dev/sdf"
-  volume_id   = aws_ebs_volume.postgres[0].id
-  instance_id = module.ec2_instance.id
 }
 
 #endregion
@@ -660,7 +631,7 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
 #region DB SSM Parameters -------------------------------------------------------------------------------------------
 
 # Neon database credentials only, under /<project>/<env>/db/. Trailing path segment becomes the
-# env var and Spring property name (/lms/<env>/db/DB_PASSWORD → DB_PASSWORD). Boot remaps to POSTGRES_PASSWORD for Docker.
+# env var and Spring property name (/lms/<env>/db/DB_PASSWORD → DB_PASSWORD).
 # SecureString uses value_wo under the hood (not in state). Bump value_wo_version to rotate.
 locals {
   db_ssm_parameters = {
