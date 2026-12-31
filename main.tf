@@ -570,14 +570,15 @@ resource "aws_scheduler_schedule" "ec2_instance_scheduled_scaling" {
 
 #endregion
 
-#region IAM Role -------------------------------------------------------------------------------------------
-
 # OIDC provider is owned by bootstrap CloudFormation (account-wide; only one allowed).
 data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
 }
 
-data "aws_iam_policy_document" "github_oidc_trust" {
+#region Core API Deployment -------------------------------------------------------------------------------------------
+
+# GitHub Actions runner role for lms-core-api
+data "aws_iam_policy_document" "github_oidc_trust_core_api" {
   statement {
     effect  = "Allow"
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -601,14 +602,14 @@ data "aws_iam_policy_document" "github_oidc_trust" {
   }
 }
 
-resource "aws_iam_role" "github_deploy" {
+resource "aws_iam_role" "github_deploy_core_api" {
   name               = "github-actions-lms-deploy"
-  assume_role_policy = data.aws_iam_policy_document.github_oidc_trust.json
+  assume_role_policy = data.aws_iam_policy_document.github_oidc_trust_core_api.json
 }
 
-resource "aws_iam_role_policy" "github_deploy_ssm" {
+resource "aws_iam_role_policy" "github_deploy_core_api" {
   name = "ssm-deploy"
-  role = aws_iam_role.github_deploy.id
+  role = aws_iam_role.github_deploy_core_api.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -638,6 +639,109 @@ resource "aws_iam_role_policy" "github_deploy_ssm" {
         Effect   = "Allow"
         Action   = ["ec2:DescribeInstanceStatus"]
         Resource = "*"
+      }
+    ]
+  })
+}
+
+moved {
+  from = aws_iam_role.github_deploy
+  to   = aws_iam_role.github_deploy_core_api
+}
+
+moved {
+  from = aws_iam_role_policy.github_deploy_ssm
+  to   = aws_iam_role_policy.github_deploy_core_api
+}
+
+#endregion
+
+#region Web Management Deployment -------------------------------------------------------------------------------------------
+
+# GitHub Actions runner role for lms-web-management
+data "aws_iam_policy_document" "github_oidc_trust_web_management" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:the-fundamentals/lms-web-management:*"]
+    }
+  }
+}
+
+resource "aws_iam_role" "github_deploy_web_management" {
+  name               = "github-actions-lms-web-management-deploy"
+  assume_role_policy = data.aws_iam_policy_document.github_oidc_trust_web_management.json
+}
+
+# Amplify Hosting with no repository connected: nothing deploys on push.
+# GitHub Actions builds the site and uploads it.
+resource "aws_amplify_app" "web_management" {
+  name = "lms-web-management"
+
+  # Serve index.html for client-side routes.
+  custom_rule {
+    source = "</^[^.]+$|\\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json|webp)$)([^.]+$)/>"
+    status = "200"
+    target = "/index.html"
+  }
+}
+
+resource "aws_amplify_branch" "web_management" {
+  for_each    = toset(["dev"])
+  app_id      = aws_amplify_app.web_management.id
+  branch_name = each.key
+}
+
+resource "aws_iam_role_policy" "github_deploy_web_management" {
+  name = "amplify-deploy"
+  role = aws_iam_role.github_deploy_web_management.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["amplify:CreateDeployment", "amplify:StartDeployment"]
+        Resource = [for branch in aws_amplify_branch.web_management : branch.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["amplify:GetJob"]
+        Resource = [for branch in aws_amplify_branch.web_management : "${branch.arn}/jobs/*"]
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "github_read_ssm_web_management" {
+  name = "ssm-read"
+  role = aws_iam_role.github_deploy_web_management.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/web-management",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/web-management/*"
+        ]
       }
     ]
   })
@@ -755,6 +859,17 @@ resource "aws_ssm_parameter" "deploy" {
 moved {
   from = module.deploy_ssm_parameters["EC2_INSTANCE_ID"].aws_ssm_parameter.this[0]
   to   = aws_ssm_parameter.deploy["EC2_INSTANCE_ID"]
+}
+
+#endregion
+
+#region Web Management SSM Parameters --------------------------------------------------------------------------------
+
+# The workflow reads the app ID from here, so recreating the app needs no GitHub change.
+resource "aws_ssm_parameter" "web_management_amplify_app_id" {
+  name           = "/${var.project_name}/${var.environment}/web-management/AMPLIFY_APP_ID"
+  type           = "String"
+  insecure_value = aws_amplify_app.web_management.id
 }
 
 #endregion
