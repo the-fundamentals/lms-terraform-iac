@@ -706,13 +706,8 @@ resource "aws_iam_role_policy" "github_deploy_web_management" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["amplify:CreateDeployment", "amplify:StartDeployment"]
-        Resource = [for branch in aws_amplify_branch.web_management : branch.arn]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["amplify:GetJob"]
-        Resource = [for branch in aws_amplify_branch.web_management : "${branch.arn}/jobs/*"]
+        Action   = ["amplify:CreateDeployment", "amplify:StartDeployment", "amplify:GetJob"]
+        Resource = "*"
       }
     ]
   })
