@@ -644,16 +644,6 @@ resource "aws_iam_role_policy" "github_deploy_core_api" {
   })
 }
 
-moved {
-  from = aws_iam_role.github_deploy
-  to   = aws_iam_role.github_deploy_core_api
-}
-
-moved {
-  from = aws_iam_role_policy.github_deploy_ssm
-  to   = aws_iam_role_policy.github_deploy_core_api
-}
-
 #endregion
 
 #region Web Management Deployment -------------------------------------------------------------------------------------------
@@ -778,21 +768,6 @@ resource "aws_ssm_parameter" "db_password" {
   value_wo_version = 2
 }
 
-moved {
-  from = module.db_ssm_parameters["DB_URL"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.db["DB_URL"]
-}
-
-moved {
-  from = module.db_ssm_parameters["DB_USERNAME"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.db["DB_USERNAME"]
-}
-
-moved {
-  from = module.db_ssm_parameters["DB_PASSWORD"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.db_password
-}
-
 #endregion
 
 #region Cognito SSM Parameters --------------------------------------------------------------------------------------
@@ -816,26 +791,6 @@ resource "aws_ssm_parameter" "cognito" {
   insecure_value = each.value
 }
 
-moved {
-  from = module.cognito_ssm_parameters["COGNITO_USER_POOL_ID"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.cognito["COGNITO_USER_POOL_ID"]
-}
-
-moved {
-  from = module.cognito_ssm_parameters["COGNITO_APP_CLIENT_ID"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.cognito["COGNITO_APP_CLIENT_ID"]
-}
-
-moved {
-  from = module.cognito_ssm_parameters["COGNITO_BASE_DOMAIN"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.cognito["COGNITO_BASE_DOMAIN"]
-}
-
-moved {
-  from = module.cognito_ssm_parameters["COGNITO_JWT_DOMAIN"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.cognito["COGNITO_JWT_DOMAIN"]
-}
-
 #endregion
 
 #region Deploy SSM Parameters ---------------------------------------------------------------------------------------
@@ -854,11 +809,6 @@ resource "aws_ssm_parameter" "deploy" {
   name           = "/${var.project_name}/${var.environment}/deploy/${each.key}"
   type           = "String"
   insecure_value = each.value
-}
-
-moved {
-  from = module.deploy_ssm_parameters["EC2_INSTANCE_ID"].aws_ssm_parameter.this[0]
-  to   = aws_ssm_parameter.deploy["EC2_INSTANCE_ID"]
 }
 
 #endregion
