@@ -872,4 +872,23 @@ resource "aws_ssm_parameter" "web_management_amplify_app_id" {
   insecure_value = aws_amplify_app.web_management.id
 }
 
+# Build-time settings for lms-web-management. They end up in the browser bundle, so none are secret.
+locals {
+  web_management_ssm_parameters = {
+    VITE_COGNITO_AUTHORITY = local.cognito_authority
+    VITE_COGNITO_CLIENT_ID = local.cognito_client_id
+    # HTTPS through Caddy: the Amplify site cannot call a plain http address.
+    VITE_API_BASE_URL          = "https://api.${var.domain_name}"
+    VITE_PUBLIC_ASSET_BASE_URL = local.public_asset_base_url
+  }
+}
+
+resource "aws_ssm_parameter" "web_management" {
+  for_each = local.web_management_ssm_parameters
+
+  name           = "/${var.project_name}/${var.environment}/web-management/${each.key}"
+  type           = "String"
+  insecure_value = each.value
+}
+
 #endregion
