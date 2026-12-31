@@ -65,8 +65,14 @@ SERVER_PORT=8080
 EOT
 }
 
-output "github_deploy_role_arn" {
-  value = aws_iam_role.github_deploy.arn
+output "core_api_github_deploy_role_arn" {
+  description = "AWS_ROLE_TO_ASSUME for the lms-core-api repository"
+  value       = aws_iam_role.github_deploy_core_api.arn
+}
+
+output "web_management_github_deploy_role_arn" {
+  description = "AWS_ROLE_TO_ASSUME for the lms-web-management repository"
+  value       = aws_iam_role.github_deploy_web_management.arn
 }
 
 output "ec2_iam_role_name" {
