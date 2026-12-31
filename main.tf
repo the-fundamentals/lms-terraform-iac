@@ -35,6 +35,14 @@ module "vpc" {
 
 #region COGNITO -------------------------------------------------------------------------------------------
 
+# The deployed web app signs in and out through /sign-in. Built from the Amplify app, so recreating it needs no edit.
+locals {
+  web_management_sign_in_urls = [
+    for branch in aws_amplify_branch.web_management :
+    "https://${branch.branch_name}.${aws_amplify_app.web_management.default_domain}/sign-in"
+  ]
+}
+
 resource "random_id" "cognito_domain" {
   byte_length = 4
 }
@@ -46,8 +54,8 @@ module "cognito" {
   app_client_name = "${var.project_name}-${var.environment}-management-web"
   domain_prefix   = "${var.project_name}-${var.environment}-${random_id.cognito_domain.hex}"
 
-  callback_urls = var.cognito_callback_urls
-  logout_urls   = var.cognito_logout_urls
+  callback_urls = concat(var.cognito_callback_urls, local.web_management_sign_in_urls)
+  logout_urls   = concat(var.cognito_logout_urls, local.web_management_sign_in_urls)
 
   dummy_user_email  = var.cognito_dummy_user_email
   dummy_admin_email = var.cognito_dummy_admin_email
