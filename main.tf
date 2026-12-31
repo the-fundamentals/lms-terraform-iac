@@ -668,7 +668,7 @@ data "aws_iam_policy_document" "github_oidc_trust_web_management" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:the-fundamentals/lms-web-management:*"]
+      values   = ["repo:the-fundamentals@304539347/lms-web-management@1305884626:*"]
     }
   }
 }
