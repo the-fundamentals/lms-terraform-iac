@@ -88,3 +88,9 @@ variable "domain_name" {
   description = "Apex domain for the public Route 53 hosted zone."
   default     = "fundamentals.io.vn"
 }
+
+variable "web_app_origins" {
+  type        = list(string)
+  description = "Browser origins allowed to call the API and upload to S3."
+  default     = ["http://localhost:3000"]
+}

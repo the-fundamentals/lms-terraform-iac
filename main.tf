@@ -35,20 +35,6 @@ module "vpc" {
 
 #region COGNITO -------------------------------------------------------------------------------------------
 
-# Built from the Amplify app, so recreating it needs no edit.
-locals {
-  web_management_site_origins = [
-    for branch in aws_amplify_branch.web_management :
-    "https://${branch.branch_name}.${aws_amplify_app.web_management.default_domain}"
-  ]
-
-  # The deployed web app signs in and out through /sign-in.
-  web_management_sign_in_urls = [for origin in local.web_management_site_origins : "${origin}/sign-in"]
-
-  # Browser origins allowed to call the API and upload to S3.
-  web_app_origins = concat(["http://localhost:3000"], local.web_management_site_origins)
-}
-
 resource "random_id" "cognito_domain" {
   byte_length = 4
 }
@@ -60,8 +46,8 @@ module "cognito" {
   app_client_name = "${var.project_name}-${var.environment}-management-web"
   domain_prefix   = "${var.project_name}-${var.environment}-${random_id.cognito_domain.hex}"
 
-  callback_urls = concat(var.cognito_callback_urls, local.web_management_sign_in_urls)
-  logout_urls   = concat(var.cognito_logout_urls, local.web_management_sign_in_urls)
+  callback_urls = var.cognito_callback_urls
+  logout_urls   = var.cognito_logout_urls
 
   dummy_user_email  = var.cognito_dummy_user_email
   dummy_admin_email = var.cognito_dummy_admin_email
@@ -82,7 +68,7 @@ module "s3_landing_zone" {
   cors_rule = [
     {
       allowed_methods = ["GET", "PUT", "POST"],
-      allowed_origins = local.web_app_origins,
+      allowed_origins = var.web_app_origins,
       allowed_headers = ["*"]
     }
   ]
@@ -129,7 +115,7 @@ module "s3_public" {
   cors_rule = [
     {
       allowed_methods = ["GET", "PUT", "POST"],
-      allowed_origins = local.web_app_origins,
+      allowed_origins = var.web_app_origins,
       allowed_headers = ["*"]
     }
   ]
@@ -868,7 +854,7 @@ resource "aws_ssm_parameter" "web_management" {
 resource "aws_ssm_parameter" "app_cors_allowed_origins" {
   name           = "/${var.project_name}/${var.environment}/app/CORS_ALLOWED_ORIGINS"
   type           = "String"
-  insecure_value = join(",", local.web_app_origins)
+  insecure_value = join(",", var.web_app_origins)
 }
 
 #endregion
