@@ -9,7 +9,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.74.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -17,11 +17,11 @@ terraform {
     }
     local = {
       source  = "hashicorp/local"
-      version = "2.5.3"
+      version = "2.9.1"
     }
     http = {
       source  = "hashicorp/http"
-      version = "3.6.2"
+      version = "3.6.3"
     }
     neon = {
       source  = "neondatabase/neon"
