@@ -27,9 +27,7 @@ locals {
 
   public_asset_base_url = "https://${module.s3_public.s3_bucket_bucket_regional_domain_name}"
 
-  # Web .env uses the bare public IP. The instance SG allows 80/443, not 8080.
-  api_public_ip = module.ec2_instance.public_ip
-  api_base_url  = local.api_public_ip == null || local.api_public_ip == "" ? "" : "http://${local.api_public_ip}"
+  api_base_url = "https://api.${var.domain_name}"
 
   # Neon requires TLS. The password is not in this URL; the API reads it from SSM.
   db_url = "jdbc:postgresql://${module.neon_database.database_host}/${module.neon_database.database_name}?sslmode=require"
