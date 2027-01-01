@@ -660,7 +660,7 @@ resource "aws_iam_role_policy" "github_deploy_core_api" {
 
 #endregion
 
-#region Web Management Deployment -------------------------------------------------------------------------------------------
+#region Web Management Deployment (Amplify) -------------------------------------------------------------------------------------------
 
 # GitHub Actions runner role for lms-web-management
 data "aws_iam_policy_document" "github_oidc_trust_web_management" {
@@ -744,6 +744,16 @@ resource "aws_iam_role_policy" "github_read_ssm_web_management" {
       }
     ]
   })
+}
+
+resource "aws_amplify_domain_association" "this" {
+  app_id      = aws_amplify_app.web_management.id
+  domain_name = var.domain_name
+
+  sub_domain {
+    branch_name = aws_amplify_branch.web_management["dev"].branch_name
+    prefix      = "dev-admin"
+  }
 }
 
 #endregion
